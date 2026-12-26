@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { JSDOM, VirtualConsole } = require('jsdom');
-const { source } = require('./harness');
+const { source, fn } = require('./harness');
 
 const VERSION_LINE = /const ourTwitchAdSolutionsVersion = \d+;/;
 const ours = Number(/const ourTwitchAdSolutionsVersion = (\d+);/.exec(source)[1]);
@@ -44,4 +44,26 @@ test('a copy that loads later skips itself, and alone nothing is taken over', as
     const alone = await load(source);
     assert.doesNotMatch(alone.logs, /Another copy|CONFLICT/);
     assert.ok(alone.monitors[0] > 1);
+});
+
+test('backup requests go around the fetch hook of a copy that loaded first', async () => {
+    const sent = [];
+    const { window } = new JSDOM('<div id="root"></div>', { url: 'https://www.twitch.tv/someone', runScripts: 'outside-only', virtualConsole: new VirtualConsole() });
+    const nativeFetch = async (url, init) => { sent.push(JSON.parse(init.body).variables.playerType); return new Response('{}'); };
+    Object.assign(window, { Worker: class Worker {}, fetch: nativeFetch, Request: class {}, Headers, Response });
+    Object.assign(window.URL, { createObjectURL: () => 'blob:x', revokeObjectURL() {} });
+    window.eval(copyWithVersion(216));
+    window.eval(source);
+    const request = (playerType) => ['https://gql.twitch.tv/gql', { method: 'POST', headers: {}, body: JSON.stringify({ operationName: 'PlaybackAccessToken', variables: { playerType } }) }];
+    // What the page does with a request from the worker: each backup type must reach Twitch as asked.
+    const handle = window.eval('(' + fn('handleWorkerFetchRequest') + ')');
+    for (const playerType of ['site', 'embed', 'autoplay']) {
+        const [url, options] = request(playerType);
+        const reply = await handle({ id: 1, url, options });
+        assert.equal(reply.status, 200, reply.error);
+    }
+    // The page's own stream request is still changed.
+    await window.fetch(...request('site'));
+    window.close();
+    assert.deepEqual(sent, ['site', 'embed', 'autoplay', 'popout']);
 });

@@ -2,6 +2,12 @@
 
 StreamSwap follows [Semantic Versioning](https://semver.org/). Changes in vaft itself are in [upstream's changelog](https://github.com/ryanbr/TwitchAdSolutions/blob/master/CHANGELOG.md).
 
+## [1.0.1] - 2026-12-26
+
+### Fixed
+
+- With another copy of the script loaded first, such as the one built into some Brave versions, that copy no longer changes StreamSwap's backup requests. It turned all eight backup types into the same one, which left fewer chances of finding an ad-free stream.
+
 ## [1.0.0] - 2026-12-26
 
 First release, based on vaft 68.5.144.

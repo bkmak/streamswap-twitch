@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamSwap for Twitch
 // @namespace    https://github.com/bkmak/streamswap-twitch
-// @version      1.0.0
+// @version      1.0.1
 // @description  Twitch ad blocker that swaps in a clean stream during ads. A fork of vaft (TwitchAdSolutions).
 // @author       bkmak, based on vaft by the TwitchAdSolutions contributors
 // @license      MIT
@@ -49,11 +49,11 @@
         }
     }
     'use strict';
-    const streamSwapVersion = '1.0.0';// Same as @version; tools/set-version.js changes both and the number below
+    const streamSwapVersion = '1.0.1';// Same as @version; tools/set-version.js changes both and the number below
     const vaftVersion = '68.5.144';// The upstream release this is based on; tools/merge-upstream.js keeps it current
     // Other copies (Brave's built-in one, the upstream script) skip themselves when they see an equal or higher number.
     // 1000000 plus our version puts this far above upstream's (230 in 68.5.144), so it stays in charge whatever they update to.
-    const ourTwitchAdSolutionsVersion = 1010000;
+    const ourTwitchAdSolutionsVersion = 1010001;
     console.log('[AD DEBUG] StreamSwap ' + streamSwapVersion + ' (vaft ' + vaftVersion + ') loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -66,6 +66,7 @@
     // own. Its player monitor does not: it never hears about ad breaks from our worker, so it takes a break for a stall and
     // pauses or reloads the player. That loop runs by rescheduling itself by name, so refusing the reschedule ends it.
     function retireOtherCopy(version) {
+        if (typeof window.realFetch === 'function') { retireOtherCopy.realFetch = window.realFetch; }// used by hookFetch
         const realSetTimeout = window.setTimeout;
         let logged = false;
         window.setTimeout = maskAsNative(function(callback) {
@@ -6405,7 +6406,9 @@
         console.log('[AD DEBUG] Window fetch hook installed');
         let hasLoggedHeaders = false;
         const realFetch = window.fetch;
-        window.realFetch = realFetch;
+        // The worker's requests use window.realFetch. With another copy underneath, realFetch is that copy's hook, which
+        // rewrites the player type of every backup request to one and the same; its own realFetch is the one below it.
+        window.realFetch = retireOtherCopy.realFetch || realFetch;
         // Cheap necessary-condition pre-filter, so the exact check below does not pay for a
         // new URL() parse on every main-thread fetch on the page. Any URL whose origin is
         // https://gql.twitch.tv must contain that host substring, so this cannot cause a false
