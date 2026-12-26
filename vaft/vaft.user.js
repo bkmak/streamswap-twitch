@@ -131,6 +131,7 @@
         scope.LiveRecordingMaxBehindSec = 60;
         scope.LiveRecordingStartSegments = 2;// ~10 seconds each
         scope.LiveRecordingWindowSegments = 3;
+        scope.AdWaitScreen = true;// While nothing ad-free can play, show the channel's preview image and a countdown instead of a black player. Opt out: twitchAdSolutions_adWaitScreen=false
         scope.SignedOutDeviceID = null;// The device ID sent with signed-out backup tokens: random, made on first use, kept for the worker's lifetime like a real signed-out viewer's
         scope.LiveMarkerBreakEnd = true;// Default on since v68.5.76 (opt out: twitchAdSolutions_liveMarkerBreakEnd=false): count a poll as clean once Twitch's live marker proves the stitched ads are over, instead of waiting ~30s for the held ad block to age out
         scope.DisableAdSpoofing = true;// Default OFF (was ON through v68.2.0). The always-100%-watched + audible + visible spoof beacon pattern may itself fingerprint as anomalous and trigger detection escalation (CSAI reaching the committed backup) — observed correlation in field + TTV-AB maintainer hypothesis. Spoof-accepted (no GQL rejection) does NOT prove not-fingerprinted; Twitch can 200-OK while using the beacon pattern as silent detection input. Opt in by setting twitchAdSolutions_disableAdSpoofing=false to re-enable the GQL ad-tracking beacons (video_ad_impression, video_ad_quartile_complete x 4, video_ad_pod_complete).
@@ -290,6 +291,7 @@
             LiveRecordingRead: null,// the recording's playlist as last read ({ url, text, at })
             LiveRecordingFailedBreak: 0,// AdBreakStartedAt of the break in which the recording could not be used
             ActiveLiveRecording: null,// set while the player gets the recording
+            AdWaitMs: null,// ms until the main stream should be back, for the countdown; null once sent
             HighestServedSequence: 0,// highest segment number handed to the current player
             ReturnSequenceOffset: 0,// added to every playlist after a recording, until the player loads a new master
             LoggedOfflineTransition: false,// Detection diagnostic: set when m3u8 transitions to offline-shape mid-session.
@@ -532,6 +534,7 @@
                     ${getMatchedAdSignifiers.toString()}
                     ${notifyAdComplete.toString()}
                     ${lastSegmentNumber.toString()}
+                    ${estimateAdWaitMs.toString()}
                     ${shiftMediaSequence.toString()}
                     ${findLiveRecording.toString()}
                     ${readLiveRecording.toString()}
@@ -717,6 +720,7 @@
                             }
                         }
                         playerBufferState.inAdBreak = !!e.data.hasAds;
+                        try { updateAdWaitScreen(e.data); } catch {}
                         // Clear drift catch-up when ads start — don't run 1.1x during ad handling
                         if (e.data.hasAds && (driftCatchUpInterval || driftCatchUpTimeout)) {
                             if (driftCatchUpInterval) { clearInterval(driftCatchUpInterval); driftCatchUpInterval = null; }
@@ -2399,6 +2403,15 @@
         const first = parseInt((m3u8.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
         return Number.isNaN(first) ? 0 : first + (m3u8.match(/^#EXTINF/gm) || []).length + (m3u8.match(/^#EXT-X-TWITCH-PREFETCH/gm) || []).length - 1;
     }
+    // Until the picture is back: the declared end of the ads, plus the two live segments early release waits for. null when
+    // Twitch has not declared the whole pod, rather than counting down to the end of its first ad only.
+    function estimateAdWaitMs(streamInfo, edgeMs) {
+        const wholePodKnown = streamInfo.AdPodEndAt > 0 || (streamInfo.AdDeclaredStarts?.size || 0) >= (streamInfo.PodLength || 1);
+        const endMs = Math.max(streamInfo.AdPodEndAt || 0, streamInfo.AdDeclaredEndAt || 0);
+        if (!wholePodKnown || !(endMs > 0) || !(edgeMs > 0)) { return null; }
+        const waitMs = endMs + 4000 - edgeMs;
+        return waitMs > 0 && waitMs < 900000 ? waitMs : null;
+    }
     function shiftMediaSequence(m3u8, offset) {
         if (!offset) { return m3u8; }
         return m3u8.replace(/(#EXT-X-(?:MEDIA|TWITCH-LIVE)-SEQUENCE:)(\d+)/g, (all, tag, seq) => tag + Math.max(parseInt(seq, 10) + offset, 0));
@@ -2830,7 +2843,9 @@
                     key: 'UpdateAdBlockBanner',
                     isMidroll: streamInfo.IsMidroll,
                     hasAds: streamInfo.IsShowingAd,
-                    isStrippingAdSegments: false
+                    isStrippingAdSegments: false,
+                    channelName: streamInfo.ChannelName,
+                    adEndsInMs: estimateAdWaitMs(streamInfo, streamInfo.AdDetectEdgeAt)
                 });
             }
             // Every ad-laden poll, to keep the declared end at the furthest ad seen. Twitch
@@ -2876,6 +2891,7 @@
                 if (declaredNow.podEndMs > (streamInfo.AdPodEndAt || 0)) {
                     streamInfo.AdPodEndAt = declaredNow.podEndMs;
                 }
+                streamInfo.AdWaitMs = estimateAdWaitMs(streamInfo, getPlaylistEdgeMs(textStr));
                 // Whether ad MEDIA ever reached this playlist, which is what separates a server-side
                 // (SSAI) break from a client-side one. Nothing stripped does not mean CSAI: with
                 // BackupSwapFirst, the default, an SSAI break served from a backup strips nothing.
@@ -4139,8 +4155,11 @@
             isStrippingAdSegments: streamInfo.IsStrippingAdSegments,
             numStrippedAdSegments: streamInfo.NumStrippedAdSegments,
             activeBackupPlayerType: streamInfo.ActiveBackupPlayerType,
-            allBackupsAdLaden: streamInfo.AllBackupsAdLadenAt > 0 || streamInfo.MainHeldForAdsAt > 0
+            allBackupsAdLaden: streamInfo.AllBackupsAdLadenAt > 0 || streamInfo.MainHeldForAdsAt > 0,
+            channelName: streamInfo.ChannelName,
+            adEndsInMs: streamInfo.AdWaitMs
         });
+        streamInfo.AdWaitMs = null;
         return textStr;
     }
     function parseAttributes(str) {
@@ -5738,6 +5757,95 @@
             }
         }
     }
+    // The screen shown while nothing ad-free can play. It follows the picture, not the script's state: it appears once the
+    // playhead has stood still during an ad break and goes as soon as it moves, so it can never cover a playing video.
+    // A pre-roll has no picture, so the channel's preview image (up to ~5 minutes old) is shown; a mid-stream break keeps
+    // its last frame, dimmed. It lets clicks through and sits under the player's own controls.
+    const adWaitState = { timer: null, el: null, img: null, title: null, note: null, deadline: 0, channel: '', lastT: -1, lastEl: null, stillSince: 0, endedAt: 0, allAds: false };
+    function updateAdWaitScreen(data) {
+        if (!AdWaitScreen) { return; }
+        const st = adWaitState;
+        if (!data.hasAds) {
+            if (st.timer && !st.endedAt) { st.endedAt = Date.now(); }
+            return;
+        }
+        st.allAds = !!data.allBackupsAdLaden;
+        if (typeof data.channelName === 'string' && /^\w+$/.test(data.channelName)) { st.channel = data.channelName.toLowerCase(); }
+        if (!st.timer || st.endedAt) { st.deadline = 0; }
+        st.endedAt = 0;
+        if (data.adEndsInMs > 0) {
+            const deadline = Date.now() + data.adEndsInMs;
+            if (!st.deadline || Math.abs(deadline - st.deadline) > 3000) { st.deadline = deadline; }// the playlist moves in 2s steps
+        }
+        if (!st.timer) {
+            st.lastT = -1;
+            st.lastEl = null;
+            st.stillSince = 0;
+            st.timer = setInterval(() => { try { tickAdWaitScreen(); } catch { removeAdWaitScreen(); } }, 250);
+        }
+    }
+    function removeAdWaitScreen() {
+        const st = adWaitState;
+        clearInterval(st.timer);
+        st.timer = null;
+        if (st.el) { st.el.remove(); }
+        st.el = st.img = st.title = st.note = null;
+    }
+    function tickAdWaitScreen() {
+        const st = adWaitState;
+        const now = Date.now();
+        if (st.endedAt && now - st.endedAt > 6000) { removeAdWaitScreen(); return; }
+        const root = cachedPlayerRootDiv && cachedPlayerRootDiv.isConnected ? cachedPlayerRootDiv : document.querySelector('.video-player');
+        const video = getPlayerVideoElement();
+        if (!root || !video || !playerBufferState.isLive) { if (st.el) { st.el.style.display = 'none'; } return; }
+        const t = Number(video.currentTime) || 0;
+        const moving = video === st.lastEl && t > st.lastT + 0.01;
+        const hasPicture = video.videoWidth > 0 && t > 0;
+        st.lastEl = video;
+        st.lastT = t;
+        if (moving) { st.stillSince = 0; } else if (!st.stillSince) { st.stillSince = now; }
+        const pausedByViewer = video.paused && playerBufferState.userPauseIntent;
+        const show = !moving && !pausedByViewer && !document.pictureInPictureElement && now - st.stillSince >= (hasPicture ? 1000 : 0);
+        if (!show) {
+            if (st.endedAt && moving) { removeAdWaitScreen(); } else if (st.el) { st.el.style.display = 'none'; }
+            return;
+        }
+        if (!st.el || !st.el.isConnected) {
+            if (!st.el) {
+                st.el = document.createElement('div');
+                st.el.className = 'tas-ad-wait';
+                st.el.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:0;pointer-events:none;overflow:hidden;color:#fff;text-align:center;';
+                st.img = document.createElement('div');
+                st.img.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:0;background-size:contain;background-position:center;background-repeat:no-repeat;filter:brightness(0.4);';
+                const box = document.createElement('div');
+                box.style.cssText = 'position:absolute;left:0;right:0;top:60%;text-shadow:0 1px 4px #000;';
+                st.title = document.createElement('div');
+                st.title.style.cssText = 'font-size:24px;font-weight:600;line-height:1.4;';
+                st.note = document.createElement('div');
+                st.note.style.cssText = 'font-size:14px;line-height:1.4;opacity:0.85;';
+                box.appendChild(st.title);
+                box.appendChild(st.note);
+                st.el.appendChild(st.img);
+                st.el.appendChild(box);
+                console.log('[AD DEBUG] Ad wait screen shown (AdWaitScreen)');
+            }
+            // Right after the <video>, so the player's controls stay on top.
+            if (video.parentElement && root.contains(video)) { video.after(st.el); } else { root.appendChild(st.el); }
+        }
+        st.el.style.display = 'block';
+        st.el.style.backgroundColor = hasPicture ? 'rgba(0, 0, 0, 0.6)' : '#000';
+        st.img.style.display = hasPicture || !st.channel ? 'none' : 'block';
+        if (!hasPicture && st.channel && st.img.dataset.channel !== st.channel) {
+            st.img.dataset.channel = st.channel;
+            st.img.style.backgroundImage = 'url("https://static-cdn.jtvnw.net/previews-ttv/live_user_' + st.channel + '-1280x720.jpg?t=' + Math.floor(now / 60000) + '")';
+        }
+        const left = Math.ceil((st.deadline - now) / 1000);
+        const title = st.endedAt || (st.deadline && left <= 0) ? 'Almost there\u2026'
+            : st.deadline ? 'Ads: ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + ' left' : 'Waiting for ads to finish\u2026';
+        const note = !st.allAds && !st.endedAt ? 'Looking for an ad-free stream' : 'Every stream has ads right now' + (hasPicture ? '' : '. Preview image, not live');
+        if (st.title.textContent !== title) { st.title.textContent = title; }
+        if (st.note.textContent !== note) { st.note.textContent = note; }
+    }
     function updateAdblockBanner(data) {
         if (!cachedPlayerRootDiv || !cachedPlayerRootDiv.isConnected) {
             cachedPlayerRootDiv = document.querySelector('.video-player');
@@ -6742,6 +6850,10 @@
         if (localStorage.getItem('twitchAdSolutions_liveRecordingBackup') === 'false') {
             LiveRecordingBackup = false;
             console.log('[AD DEBUG] LiveRecordingBackup DISABLED via localStorage — the picture is black when every backup has ads');
+        }
+        if (localStorage.getItem('twitchAdSolutions_adWaitScreen') === 'false') {
+            AdWaitScreen = false;
+            console.log('[AD DEBUG] AdWaitScreen DISABLED via localStorage — a plain black player while every stream has ads');
         }
         const lsHideAdOverlay = localStorage.getItem('twitchAdSolutions_hideAdOverlay');
         if (lsHideAdOverlay === 'true') {
