@@ -1,0 +1,84 @@
+# Once a week: if upstream released a new vaft, merge it, test it and open a pull request. Nothing is merged into master
+# without review. If the merge conflicts or a test fails, the run fails and GitHub emails the repository owner.
+name: Check upstream
+
+on:
+  schedule:
+    - cron: "23 13 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: upstream
+
+jobs:
+  # Runs upstream's code, so it gets no write access.
+  merge:
+    runs-on: ubuntu-latest
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+      vaft: ${{ steps.merge.outputs.vaft }}
+      version: ${{ steps.merge.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Merge upstream
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node tools/merge-upstream.js
+      - name: Save the merge before running it
+        if: steps.merge.outputs.merged == 'true'
+        run: git bundle create upstream.bundle origin/master..HEAD
+      - uses: actions/upload-artifact@v4
+        if: steps.merge.outputs.merged == 'true'
+        with:
+          name: upstream
+          path: upstream.bundle
+      - name: Test
+        if: steps.merge.outputs.merged == 'true'
+        run: |
+          npm ci --ignore-scripts
+          npm run lint
+          npm test
+
+  propose:
+    needs: merge
+    if: needs.merge.outputs.merged == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VAFT: ${{ needs.merge.outputs.vaft }}
+      VERSION: ${{ needs.merge.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: upstream
+      - name: Open a pull request
+        run: |
+          branch="upstream/vaft-$VAFT"
+          if git ls-remote --exit-code origin "refs/heads/$branch" > /dev/null; then
+            echo "$branch is already waiting for review."
+            exit 0
+          fi
+          git fetch -q upstream.bundle HEAD
+          git push origin "FETCH_HEAD:refs/heads/$branch"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base master --head "$branch" \
+            --title "feat: merge vaft $VAFT from upstream" \
+            --body "Merges [vaft $VAFT](https://github.com/ryanbr/TwitchAdSolutions/blob/master/CHANGELOG.md) as StreamSwap $VERSION. The tests passed. Try it on a live stream before merging: once this is on master, installed copies update to it. Use a merge commit, not squash, so the next upstream merge starts from here."
