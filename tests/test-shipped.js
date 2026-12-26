@@ -8674,7 +8674,7 @@ function breakContextLogs() {
             assert.strictEqual(f({ toString() { throw new Error('x'); } }, false, null), 'unknown browser');
             assert.strictEqual(extractFunction(file, 'describeBrowserForLog'), extractFunction(VAFT[0], 'describeBrowserForLog'), 'identical across the vaft files');
             const src = read(file);
-            const load = src.indexOf(" + ourTwitchAdSolutionsVersion + ' loading');\n");
+            const load = src.indexOf(" loading');\n");
             assert.ok(load > 0 && src.indexOf("    console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));\n") === src.indexOf('\n', load) + 1, 'printed right after the version line');
         });
         check(file + ': the break-end stall line says how long the page was hidden, counted only in the break', () => {

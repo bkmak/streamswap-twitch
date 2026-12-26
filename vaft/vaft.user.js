@@ -47,14 +47,35 @@
         }
     }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] TwitchAdSolutions vaft v' + ourTwitchAdSolutionsVersion + ' loading');
+    // Other copies (Brave's built-in one, the upstream script) skip themselves when they see an equal or higher number. Far
+    // above upstream's (230 is the version this is based on), so this copy stays in charge whatever they update to.
+    const ourTwitchAdSolutionsVersion = 1000230;
+    console.log('[AD DEBUG] TwitchAdSolutions vaft v230 loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
         return;
     }
+    if (typeof window.twitchAdSolutionsVersion !== 'undefined') { retireOtherCopy(window.twitchAdSolutionsVersion); }
     window.twitchAdSolutionsVersion = ourTwitchAdSolutionsVersion;
+    // Another copy got in first. It cannot be unloaded, and most of it goes quiet by itself once our Worker hook replaces its
+    // own. Its player monitor does not: it never hears about ad breaks from our worker, so it takes a break for a stall and
+    // pauses or reloads the player. That loop runs by rescheduling itself by name, so refusing the reschedule ends it.
+    function retireOtherCopy(version) {
+        const realSetTimeout = window.setTimeout;
+        let logged = false;
+        window.setTimeout = maskAsNative(function(callback) {
+            if (typeof callback === 'function' && callback.name === 'monitorPlayerBuffering' && callback !== monitorPlayerBuffering) {
+                if (!logged) {
+                    logged = true;
+                    console.log('[AD DEBUG] Stopped the player monitor of the other copy (v' + version + ')');
+                }
+                return 0;
+            }
+            return realSetTimeout.apply(this, arguments);
+        }, 'setTimeout');
+        console.log('[AD DEBUG] Another copy of this script (v' + version + ') loaded first, e.g. Brave\'s "Experimental ad blocker" list — taking over from it. Turning that copy off is still cleaner.');
+    }
     // Configuration and state shared between window and worker scopes
     function declareOptions(scope) {
         // 'twitch-stitched' catches the twitch-stitched-* DATERANGE class family
@@ -4540,8 +4561,8 @@
                     state: playerAndState.state
                 };
                 const video = playerAndState.player.getHTMLVideoElement?.();
-                if (video && !video.__tasIntentHooked) {
-                    video.__tasIntentHooked = true;
+                if (video && !video.__streamSwapIntentHooked) {
+                    video.__streamSwapIntentHooked = true;
                     video.addEventListener('pause', () => {
                         if (playerBufferState.weJustPaused && (Date.now() - playerBufferState.weJustPaused) <= 2000) {
                             return;// our own pause (pause/play fix, MSE-teardown) — not user intent
