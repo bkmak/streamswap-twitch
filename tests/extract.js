@@ -9,7 +9,13 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 
+// StreamSwap ships vaft/vaft.user.js only. Upstream's suite also covers the scripts this fork removed; reading one of
+// those throws a marked error that test-shipped.js counts as skipped. Any other missing file is a real failure.
+const NOT_SHIPPED = /^(?:strip|video-swap-new)\/|^vaft\/(?!vaft\.user\.js$)/;
+const shipped = (script) => typeof script === 'string' && !NOT_SHIPPED.test(script);
+
 function read(script) {
+    if (!shipped(script)) { throw Object.assign(new Error(script + ' is not part of this fork'), { notShipped: true }); }
     return fs.readFileSync(path.join(ROOT, script), 'utf8');
 }
 
@@ -72,4 +78,4 @@ function workerScope(script) {
     return scope;
 }
 
-module.exports = { ROOT, read, extractFunction, load, workerScope };
+module.exports = { ROOT, shipped, read, extractFunction, load, workerScope };

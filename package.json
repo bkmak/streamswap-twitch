@@ -1,0 +1,18 @@
+{
+  "name": "streamswap-twitch",
+  "private": true,
+  "description": "Twitch ad blocker userscript that swaps in a clean stream during ads. A fork of vaft (TwitchAdSolutions).",
+  "license": "MIT",
+  "repository": "github:bkmak/streamswap-twitch",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node tests/test.js && node tests/test-shipped.js",
+    "lint": "acorn --ecma2022 --silent vaft/vaft.user.js"
+  },
+  "devDependencies": {
+    "acorn": "8.15.0",
+    "jsdom": "26.1.0"
+  }
+}

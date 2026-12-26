@@ -6,10 +6,11 @@
 // the synced pairs stay byte-identical and that test.js's copied constants still match the
 // scripts. Covers the helpers added or changed in v68.5.4 - v68.5.12.
 const assert = require('assert');
-const { read, extractFunction, load, workerScope: makeWorkerScope } = require('./extract.js');
+const { read, shipped, extractFunction, load, workerScope: makeWorkerScope } = require('./extract.js');
 
 let passed = 0;
 let failed = 0;
+let skipped = 0;// checks that need a script this fork removed (see NOT_SHIPPED in extract.js)
 
 function check(message, fn) {
     try {
@@ -23,16 +24,32 @@ function check(message, fn) {
         }
         passed++;
     } catch (err) {
+        if (err.notShipped) { skipped++; return; }
         failed++;
         console.error('FAIL: ' + message + ' — ' + err.message);
     }
 }
 
+// A section that reads a removed script outside a check() ends there; anything else it throws still fails the run.
+function section(fn) {
+    try { fn(); } catch (err) {
+        if (!err.notShipped) { throw err; }
+        skipped++;
+    }
+}
+
+async function sectionAsync(fn) {
+    try { await fn(); } catch (err) {
+        if (!err.notShipped) { throw err; }
+        skipped++;
+    }
+}
+
 const VAFT = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js',
-              'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+              'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].filter(shipped);
 const VSN = ['video-swap-new/video-swap-new.user.js',
              'video-swap-new/video-swap-new-ublock-origin.js',
-             'video-swap-new/video-swap-new-ublock-origin-testing.js'];
+             'video-swap-new/video-swap-new-ublock-origin-testing.js'].filter(shipped);
 const QUIET = 'const console = { log: () => {} };';
 // Fixtures that span a WHOLE multi-ad pod, every ad disclosed and stitched, from the first marker
 // to the release. The sweeps below were written when every multi-ad capture stopped at its first
@@ -520,8 +537,8 @@ console.log('--- localStorage hook (shipped) ---');
     };
     // vaft 68.5.62 first; video-swap-new and strip carry the same hook and got the same fix.
     const LS_VSN = ['video-swap-new/video-swap-new.user.js', 'video-swap-new/video-swap-new-ublock-origin.js',
-                    'video-swap-new/video-swap-new-ublock-origin-testing.js'];
-    const LS_FILES = VAFT.concat(LS_VSN, ['strip/strip.user.js']);
+                    'video-swap-new/video-swap-new-ublock-origin-testing.js'].filter(shipped);
+    const LS_FILES = VAFT.concat(LS_VSN, ['strip/strip.user.js'].filter(shipped)).filter(shipped);
     const METHODS = ['getItem', 'setItem', 'removeItem'];
     const makeStorage = (init) => {
         const data = new Map(Object.entries(init || {}));
@@ -1189,7 +1206,7 @@ const asyncChecks = (async () => {
         }, over || {});
         const failLines = (logs) => logs.filter((l) => l.includes('Playlist processing failed')).length;
         const results = [];
-        for (const file of VAFT.concat(VSN, ['strip/strip.user.js'])) {
+        for (const file of VAFT.concat(VSN, ['strip/strip.user.js'].filter(shipped)).filter(shipped)) {
             const r = { file };
             try {
                 let logs = [];
@@ -1226,7 +1243,7 @@ const asyncChecks = (async () => {
         // strip's blank-MP4 segment site must reject, not fail open: serving the response it was
         // replacing would be the ad segment itself.
         const segUrl = 'https://x/ad.ts';
-        const seg = await settle(hooked('strip/strip.user.js', env([], {
+        const seg = !shipped('strip/strip.user.js') ? null : await settle(hooked('strip/strip.user.js', env([], {
             AdSegmentCache: new Map([[segUrl, 1]]),
             __realFetch: async (u) => { if (String(u).startsWith('data:')) { throw new TypeError('data: blocked'); } return new Response('AD MEDIA'); } }))(segUrl));
         process.removeListener('unhandledRejection', onUnhandled);
@@ -1253,17 +1270,18 @@ const asyncChecks = (async () => {
             });
         }
         check('strip: a failed blank-segment substitution rejects rather than serving the ad', () => {
+            if (!seg) { read('strip/strip.user.js'); }// skipped
             assert.ok(seg !== 'HANG' && seg.rejected, 'expected a rejection, got ' + (seg === 'HANG' ? 'HANG' : 'a response'));
         });
         check('playlist processing: no unhandled rejection escaped any fetch hook', () => {
             assert.deepStrictEqual(unhandled.map((e) => String(e && e.message || e)), []);
         });
     })();
-    await braveFixRetryHeaders();
-    await braveFixRetryFailure();
-    await vsnCachedBackupAfterFullSearch();
-    await vsnMasterFailurePassthrough();
-    await vsnBackupSearchEndToEnd();
+    await sectionAsync(braveFixRetryHeaders);
+    await sectionAsync(braveFixRetryFailure);
+    await sectionAsync(vsnCachedBackupAfterFullSearch);
+    await sectionAsync(vsnMasterFailurePassthrough);
+    await sectionAsync(vsnBackupSearchEndToEnd);
     await heldSessionRecheck();
     backupAdLengthNote();
     return logs;
@@ -3195,6 +3213,7 @@ function streamInfoFieldCounts() {
             .match(/^\s{12}[A-Za-z_][A-Za-z0-9_]*:/gm) || []).length;
         assert.strictEqual(counted(VAFT[0]), Number(m[1]),
             'vaft createStreamInfo has ' + counted(VAFT[0]) + ' fields; CLAUDE.md says ' + m[1]);
+        if (VSN.length === 0) { return; }
         assert.strictEqual(counted(VSN[0]), Number(m[2]),
             'video-swap-new createStreamInfo has ' + counted(VSN[0]) + ' fields; CLAUDE.md says ' + m[2]);
     });
@@ -3614,7 +3633,7 @@ check('tool: capturedAt is the capture date, not the date the tool ran', () => {
         assert.ok(i > 0, 'injectSource not found');
         const injectSource = new Function('fs', src.slice(i, src.indexOf('\n}\n', i) + 3) + '\nreturn injectSource;')(require('fs'));
         const root = require('./extract.js').ROOT;
-        for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js']) {
+        for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js'].filter(shipped)) {
             const code = injectSource(require('path').join(root, f));
             assert.doesNotThrow(() => new Function(code), f + ': the injected source does not parse');
         }
@@ -4594,10 +4613,10 @@ function lowResLineScan() {
     console.log('--- video-swap-new: no RegExp built from a remote URL ---');
     const VSN_ALL = ['video-swap-new/video-swap-new.user.js',
                      'video-swap-new/video-swap-new-ublock-origin.js',
-                     'video-swap-new/video-swap-new-ublock-origin-testing.js'];
+                     'video-swap-new/video-swap-new-ublock-origin-testing.js'].filter(shipped);
 
     check('no script builds a RegExp from an interpolated value', () => {
-        for (const file of VAFT.concat(VSN_ALL, ['strip/strip.user.js'])) {
+        for (const file of VAFT.concat(VSN_ALL, ['strip/strip.user.js'].filter(shipped)).filter(shipped)) {
             const hits = read(file).split('\n')
                 .filter((l) => /new RegExp\(`/.test(l) && l.includes('${'));
             assert.deepStrictEqual(hits.map((l) => l.trim()), [],
@@ -5337,7 +5356,7 @@ function workerInjectionQuoting() {
     // was hand-quoted with only ' escaped (as %27, which also changed the URL), so a backslash or
     // line break broke the blob, and a URL object (new Worker(new URL(...)) is valid) threw on
     // .replaceAll. From StealthyGazer/TwitchAdSolutions a180b171.
-    for (const file of VAFT.concat(VSN, ['strip/strip.user.js'])) {
+    for (const file of VAFT.concat(VSN, ['strip/strip.user.js'].filter(shipped)).filter(shipped)) {
         check(file + ': the worker blob URL is pasted in as a JSON string, exactly as given', () => {
             const src = read(file);
             const lines = src.split('\n').filter((l) => /const workerString = getWasmWorkerJs\(/.test(l));
@@ -5418,7 +5437,7 @@ function pinCleanOnly() {
 // because tests/test.js exercises the rewrite only on its own copy.
 function adUrlRewrite() {
     console.log('--- tracking-URL rewrite: the prefix check matches the regex ---');
-    const FILES = VAFT.concat(VSN, ['strip/strip.user.js']);
+    const FILES = VAFT.concat(VSN, ['strip/strip.user.js'].filter(shipped)).filter(shipped);
     const ATTRS = ['X-TV-TWITCH-AD-URL', 'X-TV-TWITCH-AD-CLICK-TRACKING-URL', 'X-TV-TWITCH-AD-FIRST-QUARTILE-URL', 'X-TV-TWITCH-AD-IMPRESSION-URLS'];
     const dr = '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2030-01-01T00:00:00.000Z",DURATION=30.0,'
         + ATTRS.map((a, i) => a + '="https://tracker' + i + '.invalid/x"').join(',');
@@ -5593,7 +5612,7 @@ function bannerLiveUnknown() {
 // could not show.
 function recoveryDiagnostics() {
     console.log('--- recovery diagnostics: latency sources and recovery outcomes ---');
-    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].filter(shipped);
     for (const file of VAFT) {
         const latency = (player) => new Function('getPlayerAndState', extractFunction(file, 'describeLatencyForLog') + '\nreturn describeLatencyForLog;')(() => (player === undefined ? null : { player }));
         check(file + ': describeLatencyForLog names why seekable is unusable, and reads the player figures beside it', () => {
@@ -6530,7 +6549,7 @@ function adLadenStallReload() {
 // out of the shipped file and run, and the helper is run on a real master given an HEVC variant.
 function sameCodecBackup() {
     console.log('--- SameCodecBackup (testing): HEVC/AV1 backup with the same codec, no reload ---');
-    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].filter(shipped);
     const master = require('./fixtures/midroll-warn-2026-12-03.json').master;
     // Give the real master an HEVC 1440p60 variant, as a 2K stream's master carries.
     const HEVC = 'hev1.1.6.L150.90,mp4a.40.2';
@@ -6652,7 +6671,7 @@ function sameCodecBackup() {
 
 function earlyReleaseExperiments() {
     console.log('--- EarlyAdRelease experiments (testing): 1 live segment, no end-of-break reload ---');
-    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].filter(shipped);
     const braceFrom = (src, startText) => {
         const at = src.indexOf(startText);
         if (at === -1) { throw new Error('not found: ' + startText.slice(0, 60)); }
@@ -6986,7 +7005,7 @@ function earlyReleaseExperiments() {
 
 function earlyAdRelease() {
     console.log('--- EarlyAdRelease (opt-in): dropping the held ad block early ---');
-    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].filter(shipped);
     const seqOf = (t) => Number((t.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1]);
     const segMap = (t) => {
         const m = new Map(); const L = t.split('\n'); let n = seqOf(t);
@@ -7255,7 +7274,7 @@ function recoveryCacheAge() {
 // Twitch's #EXT-X-TWITCH-LIVE-SEQUENCE would give (twizen-adblock renumbers its clean source that way).
 function testingLiveSequenceRenumber() {
     console.log('--- testing: renumbering by Twitch\'s live sequence, log only ---');
-    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].filter(shipped);
     const T0 = Date.parse('2026-11-26T21:16:20.000Z');
     const at = (k) => '#EXT-X-PROGRAM-DATE-TIME:' + new Date(T0 + k * 2000).toISOString();
     // A page opened during a pre-roll: main numbered from 0 (here 28), live sequence 6845 on its first segment.
@@ -7318,7 +7337,7 @@ function testingLiveSequenceRenumber() {
         });
     }
     check('testing: describeLiveSequenceRenumber is identical in both testing files', () => {
-        assert.strictEqual(helpers.length, 2);
+        assert.strictEqual(helpers.length, TESTING.length);
         assert.strictEqual(helpers[0], helpers[1]);
     });
 }
@@ -7511,7 +7530,7 @@ function testingHoldMain() {
         });
     }
     check('hold-main: the numbering check is identical in all four vaft files', () => {
-        assert.strictEqual(shippedBlocks.length, 4);
+        assert.strictEqual(shippedBlocks.length, VAFT.length);
         for (const [f, b] of shippedBlocks.slice(1)) { assert.strictEqual(b, shippedBlocks[0][1], f); }
     });
 }
@@ -7716,7 +7735,7 @@ function stripFetchHook() {
 // Host: gql.twitch.tv, including passport.twitch.tv/integrity retries.
 function braveFixMatching() {
     console.log('--- twitch-brave-fix: exact endpoint match and per-request Host ---');
-    const FILES = ['vaft/twitch-brave-fix.user.js', 'vaft/twitch-brave-fix-ublock-origin.js'];
+    const FILES = ['vaft/twitch-brave-fix.user.js', 'vaft/twitch-brave-fix-ublock-origin.js'].filter(shipped);
     const yes = ['https://gql.twitch.tv/gql', 'https://GQL.TWITCH.TV/gql', 'https://gql.twitch.tv/integrity',
                  'https://passport.twitch.tv/integrity', 'https://gql.twitch.tv/gql?x=1'];
     const no = ['https://example.com/?r=gql.twitch.tv/gql', 'https://gql.twitch.tv.example.com/gql',
@@ -8023,7 +8042,7 @@ async function heldSessionRecheck() {
         });
     }
     check('held-session recheck: the recheck and recording code is identical in all four vaft files', () => {
-        assert.strictEqual(shipped.length, 4);
+        assert.strictEqual(shipped.length, VAFT.length);
         for (const [file, b, r] of shipped.slice(1)) {
             assert.strictEqual(b, shipped[0][1], file + ' recheck block differs from ' + shipped[0][0]);
             assert.strictEqual(r, shipped[0][2], file + ' recording block differs from ' + shipped[0][0]);
@@ -8079,7 +8098,7 @@ function backupAdLengthNote() {
         });
     }
     check('backup ad-length note: identical in all four vaft files', () => {
-        assert.strictEqual(notes.length, 4);
+        assert.strictEqual(notes.length, VAFT.length);
         for (const [file, b] of notes.slice(1)) { assert.strictEqual(b, notes[0][1], file); }
     });
 }
@@ -8142,7 +8161,7 @@ function csaiHostMatching() {
     console.log('--- CSAI ad host is matched exactly, not by substring ---');
     const ALL = VAFT.concat(['video-swap-new/video-swap-new.user.js',
                              'video-swap-new/video-swap-new-ublock-origin.js',
-                             'strip/strip.user.js']);
+                             'strip/strip.user.js'].filter(shipped));
 
     check('the host declarations a prelude needs are all present', () => {
         for (const file of ALL) {
@@ -9187,12 +9206,12 @@ function uboResourceParse() {
     console.log('\n--- uBlock Origin resource parsing ---');
     // Listed inside check(): a throw here must fail one test, not kill the run.
     let files = [];
-    check('ublock parse: every uBlock file is found (5 at the time of writing)', () => {
+    check('ublock parse: this fork ships no uBlock file', () => {
         const fs = require('fs'), path = require('path'), { ROOT } = require('./extract.js');
-        files = ['vaft', 'video-swap-new']
+        files = ['vaft', 'video-swap-new'].filter((d) => fs.existsSync(path.join(ROOT, d)))
             .flatMap((d) => fs.readdirSync(path.join(ROOT, d)).map((f) => d + '/' + f))
             .filter((f) => /ublock-origin.*\.js$/.test(f)).sort();
-        assert.strictEqual(files.length, 5, files.join(', '));
+        assert.strictEqual(files.length, 0, files.join(', '));
     });
     for (const f of files) {
         check('ublock parse: ' + f + ' is stored whole, as one resource, and compiles', () => {
@@ -9535,7 +9554,7 @@ function vodAdBlocking() {
     // In all eight scripts since vaft 68.5.141 / video-swap-new 1.115 / strip 1.21 (vaft only before),
     // byte-identical, and on the embedded player (player.twitch.tv/?video=v<id>) as well.
     const FILES = VAFT.concat(['video-swap-new/video-swap-new.user.js', 'video-swap-new/video-swap-new-ublock-origin.js',
-        'video-swap-new/video-swap-new-ublock-origin-testing.js', 'strip/strip.user.js']);
+        'video-swap-new/video-swap-new-ublock-origin-testing.js', 'strip/strip.user.js'].filter(shipped));
     const VOD = '/videos/123456789';
     const AD = 'https://edge.ads.twitch.tv/decision?bp=midroll';
     for (const file of FILES) {
@@ -9599,8 +9618,8 @@ function vodAdBlocking() {
 // lets a candidate carry its own platform. Release is deliberately unchanged, which these assert.
 function candidatePlatform() {
     console.log('--- backup candidate platform suffix (testing only) ---');
-    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
-    const RELEASE = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js'];
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].filter(shipped);
+    const RELEASE = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js'].filter(shipped);
     // Promoted to release in v68.5.23: all four files carry the apparatus, so the checks that
     // used to require its ABSENCE from release now run over every file instead.
     for (const f of RELEASE.concat(TESTING)) {
@@ -9671,7 +9690,7 @@ function playlistUris() {
     // Promoted to release in v68.5.22, so every vaft file must now carry it — and carry the
     // SAME text, since the scheme guard is the whole safety argument.
     const ALL = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js',
-                 'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].concat(VSN);
+                 'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].filter(shipped).concat(VSN);
     check('uris: video-swap-new wraps all three of its foreign-playlist sites', () => {
         // It has one vaft does not: it serves a BACKUP MASTER to the player, so that master's
         // own usher URL has to be remembered to serve as the base.
@@ -9765,7 +9784,7 @@ function variantNameMatch() {
     // implementation again and the inline same-family guard v68.5.23 needed is gone. The
     // behaviour cases below therefore run over all four files, not just the testing pair.
     const SELECTOR_FILES = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js',
-                            'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+                            'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].filter(shipped);
     check('variant: the selector is one implementation across all four files', () => {
         const first = extractFunction(SELECTOR_FILES[0], 'getStreamUrlForResolution');
         assert.ok(/knownSameFamily/.test(first), 'codec tiering missing from the shipped selector');
@@ -9878,7 +9897,7 @@ function variantNameMatch() {
 function prerollOnlyGate() {
     console.log('--- preroll-only candidate gate (testing only) ---');
     for (const f of ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js',
-                     'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js']) {
+                     'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].filter(shipped)) {
         const src = read(f);
         check('gate: ' + f + ' has no preroll-only candidate since site-PS4 was removed', () => {
             assert.ok(src.includes("scope.PrerollOnlyBackupPlayerTypes = [];"), 'list missing or changed');
@@ -9919,95 +9938,95 @@ asyncChecks.then(() => {
                   'parseAttributes'],
            'the vaft pair + testing pair');
     parity(VSN, ['removeClientSideAdSlotMarkers', 'fetchWithTimeout'], 'the video-swap-new files');
-    relayGuard();
-    monitorScheduling();
-    spoofAndGqlGuards();
-    crashBreaker();
-    inAdGapSeek();
-    ivsErrorHandling();
-    vodAdBlocking();
-    candidatePlatform();
-    playlistUris();
-    variantNameMatch();
-    prerollOnlyGate();
+    section(relayGuard);
+    section(monitorScheduling);
+    section(spoofAndGqlGuards);
+    section(crashBreaker);
+    section(inAdGapSeek);
+    section(ivsErrorHandling);
+    section(vodAdBlocking);
+    section(candidatePlatform);
+    section(playlistUris);
+    section(variantNameMatch);
+    section(prerollOnlyGate);
     for (const f of VAFT.concat(VSN)) { tabFocusResume(f); }
-    tabFocusIntent();
-    postReloadResume();
+    section(tabFocusIntent);
+    section(postReloadResume);
     for (const f of VAFT.concat(VSN)) { fetchHook(f); }
-    realCapture();
-    playlistCapture();
-    declaredAdDuration();
-    hiddenPageGuards();
-    workerBlobClosure();
-    workerBlobEvaluates();
-    workerBlobVariables();
-    streamInfoFieldCounts();
-    benchmarkGuard();
-    realLongMarker();
-    realFullTail();
-    breakAnatomy();
-    fastAutoplayLogAccuracy();
-    csaiHostMatching();
-    lowResLineScan();
-    allFixtures();
-    workerBlobNoWindow();
-    realMidroll();
-    fixtureTool();
-    uboResourceParse();
-    realWarn();
-    realRotation();
-    rotationResumeGuards();
-    testingHdBackupTypes();
-    breakContextLogs();
-    keepAutoQuality();
-    backgroundResumeGuard();
-    pauseEdgeLog();
-    frozenPictureLog();
-    ttvab34Diagnostics();
-    stallFixMinDuration();
-    behindBackupSkipped();
-    backupSwitchGap();
-    stoppedPlayerReload();
-    playerErrorReload();
-    switchDiscontinuity();
-    avOffsetLog();
-    bufferingPauseNotIntent();
-    liveSequenceLagRule();
-    signedOutBackupTokens();
-    playerWarningGate();
-    iosCompat();
-    realComplete30();
-    realTwoAdPod();
-    tailReferenceEnd();
-    minimalRequestsOrder();
-    teardownReadAfterReset();
-    restoreOriginalMaster();
-    removedSoftReloadOption();
-    liveResumeMarker();
-    liveMarkerBreakEnd();
-    workerInjectionQuoting();
-    pinCleanOnly();
-    recoveryCacheAge();
-    testingHoldMain();
-    testingLiveSequenceRenumber();
-    adUrlRewrite();
-    streamInfoFieldsDeclared();
-    bannerWriteGuard();
-    bannerLiveUnknown();
-    recoveryDiagnostics();
-    breakDiagnostics();
-    lastResortHold();
-    earlyAdRelease();
-    earlyReleaseExperiments();
-    sameCodecBackup();
-    adLadenStallReload();
-    stripBannerReconnect();
-    pruneKeepsNewest();
-    vsnBackupToken();
-    stripFetchHook();
-    braveFixMatching();
-    driftGuard();
-    console.log('\n' + passed + ' passed, ' + failed + ' failed');
+    section(realCapture);
+    section(playlistCapture);
+    section(declaredAdDuration);
+    section(hiddenPageGuards);
+    section(workerBlobClosure);
+    section(workerBlobEvaluates);
+    section(workerBlobVariables);
+    section(streamInfoFieldCounts);
+    section(benchmarkGuard);
+    section(realLongMarker);
+    section(realFullTail);
+    section(breakAnatomy);
+    section(fastAutoplayLogAccuracy);
+    section(csaiHostMatching);
+    section(lowResLineScan);
+    section(allFixtures);
+    section(workerBlobNoWindow);
+    section(realMidroll);
+    section(fixtureTool);
+    section(uboResourceParse);
+    section(realWarn);
+    section(realRotation);
+    section(rotationResumeGuards);
+    section(testingHdBackupTypes);
+    section(breakContextLogs);
+    section(keepAutoQuality);
+    section(backgroundResumeGuard);
+    section(pauseEdgeLog);
+    section(frozenPictureLog);
+    section(ttvab34Diagnostics);
+    section(stallFixMinDuration);
+    section(behindBackupSkipped);
+    section(backupSwitchGap);
+    section(stoppedPlayerReload);
+    section(playerErrorReload);
+    section(switchDiscontinuity);
+    section(avOffsetLog);
+    section(bufferingPauseNotIntent);
+    section(liveSequenceLagRule);
+    section(signedOutBackupTokens);
+    section(playerWarningGate);
+    section(iosCompat);
+    section(realComplete30);
+    section(realTwoAdPod);
+    section(tailReferenceEnd);
+    section(minimalRequestsOrder);
+    section(teardownReadAfterReset);
+    section(restoreOriginalMaster);
+    section(removedSoftReloadOption);
+    section(liveResumeMarker);
+    section(liveMarkerBreakEnd);
+    section(workerInjectionQuoting);
+    section(pinCleanOnly);
+    section(recoveryCacheAge);
+    section(testingHoldMain);
+    section(testingLiveSequenceRenumber);
+    section(adUrlRewrite);
+    section(streamInfoFieldsDeclared);
+    section(bannerWriteGuard);
+    section(bannerLiveUnknown);
+    section(recoveryDiagnostics);
+    section(breakDiagnostics);
+    section(lastResortHold);
+    section(earlyAdRelease);
+    section(earlyReleaseExperiments);
+    section(sameCodecBackup);
+    section(adLadenStallReload);
+    section(stripBannerReconnect);
+    section(pruneKeepsNewest);
+    section(vsnBackupToken);
+    section(stripFetchHook);
+    section(braveFixMatching);
+    section(driftGuard);
+    console.log('\n' + passed + ' passed, ' + failed + ' failed, ' + skipped + ' skipped (scripts this fork does not ship)');
     process.exit(failed > 0 ? 1 : 0);
 });
 
@@ -10468,7 +10487,7 @@ function bufferingPauseNotIntent() {
 // that one), and send their own random device ID. The ad-tracking events stay signed in. Runs the
 // shipped gqlRequest and captures the headers it hands the main thread.
 function signedOutBackupTokens() {
-    const FILES = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js', 'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const FILES = ['vaft/vaft.user.js', 'vaft/vaft-ublock-origin.js', 'vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].filter(shipped);
     check('signed-out backup tokens: noteSignedOutBackupFailure is byte-identical in all four vaft files', () => {
         const texts = FILES.map((f) => extractFunction(f, 'noteSignedOutBackupFailure'));
         for (let i = 1; i < texts.length; i++) assert.strictEqual(texts[i], texts[0], FILES[i]);
@@ -10559,7 +10578,7 @@ function signedOutBackupTokens() {
 // timeline falling back on the same element, and requests to Twitch/Amazon ad servers other than the
 // CSAI host. Runs the shipped helpers.
 function ttvab34Diagnostics() {
-    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'];
+    const TESTING = ['vaft/vaft_testing.user.js', 'vaft/vaft-testing-ublock-origin.js'].filter(shipped);
     for (const file of TESTING) {
         check(file + ': a timeline restart on the same live element is logged; a new element, a small step or a non-live page is not', () => {
             const src = read(file);
