@@ -5384,7 +5384,7 @@ function workerInjectionQuoting() {
 // alone on purpose. The pin block is sliced out of processM3U8 and run as shipped.
 function pinCleanOnly() {
     console.log('--- backup pin: only a clean commit is pinned ---');
-    const START = "                    if ((PinBackupPlayerType && backupPlayerType !== 'autoplay') || sourceQualityTypes.includes(backupPlayerType)) {";
+    const START = "                    if (PinBackupPlayerType && backupPlayerType !== 'autoplay') {";
     const AD = '#EXTM3U\n#EXT-X-DATERANGE:CLASS="twitch-stitched-ad"\n#EXTINF:2.000,DCM|1\nad.ts\n';
     const CLEAN = '#EXTM3U\n#EXTINF:2.000,live\nlive.ts\n';
     for (const file of VAFT) {
@@ -5403,7 +5403,7 @@ function pinCleanOnly() {
         };
         check(file + ': a clean Source backup is pinned, as before', () => {
             assert.strictEqual(run('site', CLEAN, true).pin, 'site');
-            assert.strictEqual(run('embed', CLEAN, false).pin, 'embed', 'Source types pin even with the setting off, as before');
+            assert.strictEqual(run('embed', CLEAN, false).pin, null, 'StreamSwap: nothing pins with the setting off');
         });
         check(file + ': an ad-laden backup is not pinned, and the previous pin is kept', () => {
             const r = run('site', AD, true, 'popout');
@@ -8728,7 +8728,7 @@ function testingHdBackupTypes() {
                 const feed = new Function(extractFunction(file, 'parseBackupCandidate') + '\nreturn parseBackupCandidate;')()('mobile_feed-ANDROID');
                 assert.deepStrictEqual([feed.playerType, feed.platform, feed.hasPlatformSuffix], ['mobile_feed', 'android', true], 'a mobile_feed token on platform android, with usher player_type mobile_feed');
             }
-            assert.ok(read(file).includes("const sourceQualityTypes = ['embed', 'site', 'popout', 'channel_home_live', 'dashboard'];"), 'pinnable like the other full-quality types');
+            // StreamSwap: every type but autoplay pins, and only with the setting on, so upstream's list of pinnable types is gone.
             const parse = new Function(extractFunction(file, 'parseBackupCandidate') + '\nreturn parseBackupCandidate;')();
             {
                 const ios = parse('site-IOS');
