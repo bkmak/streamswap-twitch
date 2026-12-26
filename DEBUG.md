@@ -1,4 +1,4 @@
-# Debugging TwitchAdSolutions
+# Debugging StreamSwap
 
 ## Opening the Browser Console
 
@@ -25,7 +25,7 @@
 ### Startup (should appear on every page load)
 
 ```
-[AD DEBUG] TwitchAdSolutions vaft v44 loading
+[AD DEBUG] StreamSwap <version> (vaft <version>) loading
 [AD DEBUG] Config: ReloadPlayerAfterAd = true, ForceAccessTokenPlayerType = popout, PinBackupPlayerType = true
 [AD DEBUG] Window fetch hook installed
 [AD DEBUG] GQL headers captured — DeviceId: yes, Auth: yes, Integrity: no
@@ -33,7 +33,7 @@
 [AD DEBUG] New stream session — channel: <channel>, API: v2
 ```
 
-If you don't see `vaft v<number> loading`, the script isn't running. Check your userscript manager or uBO resource override.
+If you don't see that first line, the script isn't running. Check your userscript manager or uBO resource override.
 
 ### Normal Ad Break (served from a backup, most common)
 
@@ -81,7 +81,10 @@ Best case — no backup stream switch, no rebuffer gap. The main stream plays un
 |---|---|
 | No `[AD DEBUG]` messages at all | Script not injected. Check userscript manager is enabled for twitch.tv |
 | `Failed to fetch worker JS — falling back to unmodified worker` | Sync XHR blocked (iOS Safari). Stream plays but ads won't be blocked |
-| `CONFLICT: vaft v<X> skipped — another script already active (v<Y>)` | Duplicate scripts installed. Remove one |
+| `CONFLICT: StreamSwap <version> skipped — another script already active` | StreamSwap is installed twice. Remove one |
+| `Another copy of this script (v<X>) loaded first` | StreamSwap took over from another copy, such as the one built into some Brave versions |
+| `Live recording not available — <reason>` | Every backup may have ads and the channel has no public recording to play instead |
+| `Playing the live recording` | Every backup has ads, so the channel's recording is playing, slightly behind live |
 
 ### Ads leaking through
 
