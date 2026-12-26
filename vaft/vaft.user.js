@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamSwap for Twitch
 // @namespace    https://github.com/bkmak/streamswap-twitch
-// @version      1.0.1
+// @version      1.0.2
 // @description  Twitch ad blocker that swaps in a clean stream during ads. A fork of vaft (TwitchAdSolutions).
 // @author       bkmak, based on vaft by the TwitchAdSolutions contributors
 // @license      MIT
@@ -49,11 +49,11 @@
         }
     }
     'use strict';
-    const streamSwapVersion = '1.0.1';// Same as @version; tools/set-version.js changes both and the number below
+    const streamSwapVersion = '1.0.2';// Same as @version; tools/set-version.js changes both and the number below
     const vaftVersion = '68.5.144';// The upstream release this is based on; tools/merge-upstream.js keeps it current
     // Other copies (Brave's built-in one, the upstream script) skip themselves when they see an equal or higher number.
     // 1000000 plus our version puts this far above upstream's (230 in 68.5.144), so it stays in charge whatever they update to.
-    const ourTwitchAdSolutionsVersion = 1010001;
+    const ourTwitchAdSolutionsVersion = 1010002;
     console.log('[AD DEBUG] StreamSwap ' + streamSwapVersion + ' (vaft ' + vaftVersion + ') loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -2641,7 +2641,7 @@
             hasAds: true,
             isStrippingAdSegments: false,
             numStrippedAdSegments: streamInfo.NumStrippedAdSegments,
-            activeBackupPlayerType: 'recording, slightly behind live',
+            activeBackupPlayerType: 'recording, returns to live when the ads end',// shown in the banner
             allBackupsAdLaden: true// a reload would only open another session with its own ad
         });
         return buildLiveRecordingPlaylist(parsed, streamInfo.ActiveLiveRecording);

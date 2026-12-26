@@ -2,6 +2,12 @@
 
 StreamSwap follows [Semantic Versioning](https://semver.org/). Changes in vaft itself are in [upstream's changelog](https://github.com/ryanbr/TwitchAdSolutions/blob/master/CHANGELOG.md).
 
+## [1.0.2] - 2026-12-26
+
+### Changed
+
+- While a channel's recording plays, the label now says that it returns to live when the ads end.
+
 ## [1.0.1] - 2026-12-26
 
 ### Fixed

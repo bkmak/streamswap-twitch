@@ -14,6 +14,8 @@ for (const [name, options] of Object.entries({
         assert.deepEqual(result.problems, [], 'segment numbers keep rising');
         assert.equal(result.state.tokens.length, 8, 'no further backup search while it plays');
         assert.deepEqual(result.signedInLookups, [], 'looked up signed out');
+        const banner = result.state.messages.find((m) => m.key === 'UpdateAdBlockBanner' && /recording/.test(m.activeBackupPlayerType));
+        assert.equal(banner.activeBackupPlayerType, 'recording, returns to live when the ads end');
     });
 }
 
