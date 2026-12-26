@@ -5281,9 +5281,52 @@
         }
         return '';
     }
+    // Twitch's own ad-break notice ("Catch X right after this ad break; stick around to support the stream!")
+    // and its "Ad" badge can stay on the player for good after a blocked break. Hidden once vaft has seen a break
+    // on this page. The attribute selectors are tried first; the text match (English UI) covers a rename.
+    // Every hide is undone when the element's text changes, because Twitch reuses its elements.
+    function hideAdBreakNotice(root) {
+        if (!playerBufferState.adBreakSeenAt) { return; }
+        const marked = root.querySelectorAll('[data-tas-notice]');
+        for (let i = 0; i < marked.length; i++) {
+            if (marked[i].textContent !== marked[i].dataset.tasNotice) {
+                delete marked[i].dataset.tasNotice;
+                marked[i].style.removeProperty('display');
+            }
+        }
+        const isNotice = (t) => /\bad break\b/i.test(t) && /stick around|support the stream/i.test(t);
+        const targets = [...root.querySelectorAll('[data-test-selector="ad-banner-default-text"], [data-a-target="video-ad-label"], [data-a-target="video-ad-countdown"]')];
+        const walker = document.createTreeWalker(root, 4);// 4 = NodeFilter.SHOW_TEXT
+        while (walker.nextNode()) {
+            const t = walker.currentNode.nodeValue.trim();
+            if (t === 'Ad' || isNotice(t)) { targets.push(walker.currentNode.parentElement); }
+        }
+        const rootHeight = root.getBoundingClientRect().height;
+        for (const target of targets) {
+            if (!target || target.closest('[data-tas-notice], .tas-adblock-overlay')) { continue; }
+            // Take in the notice's own background box, but never the video, the controls or a large wrapper.
+            let el = target;
+            const text = el.textContent.trim();
+            for (let p = el.parentElement; p && p !== root; p = p.parentElement) {
+                const pt = p.textContent.trim();
+                if (!(pt === text || (isNotice(pt) && pt.length <= 160))) { break; }
+                if (p.querySelector('video, input, [role="slider"]') || p.querySelectorAll('button').length > 1) { break; }
+                if (rootHeight > 0 && p.getBoundingClientRect().height > rootHeight * 0.25) { break; }
+                el = p;
+            }
+            if (el === root || el.querySelector('video')) { continue; }
+            el.dataset.tasNotice = el.textContent;
+            el.style.setProperty('display', 'none', 'important');
+            if (!hideAdBreakNotice.logged) {
+                hideAdBreakNotice.logged = true;
+                console.log('[AD DEBUG] Hidden Twitch ad-break notice left on the player');
+            }
+        }
+    }
     // Hide Twitch's ad break / Turbo promo / stream display ad overlays when we're already blocking ads
     function hideTwitchAdOverlays() {
         if (!cachedPlayerRootDiv || !cachedPlayerRootDiv.isConnected) return;
+        try { hideAdBreakNotice(cachedPlayerRootDiv); } catch {}
         // Hide stream display ad (SDA) wrapper
         const sdaElements = document.querySelectorAll('[data-test-selector="sda-wrapper"]');
         for (let i = 0; i < sdaElements.length; i++) {
