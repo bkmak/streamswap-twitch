@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamSwap for Twitch
 // @namespace    https://github.com/bkmak/streamswap-twitch
-// @version      1.0.2
+// @version      1.0.3
 // @description  Twitch ad blocker that swaps in a clean stream during ads. A fork of vaft (TwitchAdSolutions).
 // @author       bkmak, based on vaft by the TwitchAdSolutions contributors
 // @license      MIT
@@ -49,11 +49,11 @@
         }
     }
     'use strict';
-    const streamSwapVersion = '1.0.2';// Same as @version; tools/set-version.js changes both and the number below
+    const streamSwapVersion = '1.0.3';// Same as @version; tools/set-version.js changes both and the number below
     const vaftVersion = '68.5.144';// The upstream release this is based on; tools/merge-upstream.js keeps it current
     // Other copies (Brave's built-in one, the upstream script) skip themselves when they see an equal or higher number.
     // 1000000 plus our version puts this far above upstream's (230 in 68.5.144), so it stays in charge whatever they update to.
-    const ourTwitchAdSolutionsVersion = 1010002;
+    const ourTwitchAdSolutionsVersion = 1010003;
     console.log('[AD DEBUG] StreamSwap ' + streamSwapVersion + ' (vaft ' + vaftVersion + ') loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -2628,7 +2628,7 @@
                 join: null,// index of the segment the player starts on
                 count: parsed.segments.length, grownAt: Date.now(), polls: 0, lastEndMs: NaN
             };
-            console.log('[AD DEBUG] Playing the live recording — every backup has ads; its newest segment ends ' + (Number.isNaN(behindSec) ? 'an unknown distance' : behindSec.toFixed(1) + 's') + ' behind live, ' + (streamInfo.AdBreakStartedAt ? ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '') + ' (LiveRecordingBackup)');
+            console.log('[AD DEBUG] Playing the live recording — every backup has ads; its newest segment ends ' + (Number.isNaN(behindSec) ? 'an unknown distance behind' : behindSec > 0 ? behindSec.toFixed(1) + 's behind' : 'level with') + ' live, ' + (streamInfo.AdBreakStartedAt ? ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '') + ' (LiveRecordingBackup)');
             // A player holding blanked ads or old video starts on the recording when restarted; a new one starts by itself.
             if (playerHasSegments) { postMessage({ key: 'PauseResumePlayer' }); }
         }
@@ -6339,8 +6339,10 @@
                             const liveEdge = postReloadVideo.buffered.end(postReloadVideo.buffered.length - 1);
                             const drift = liveEdge - postReloadVideo.currentTime;
                             if (hardReload && drift > 5 && Number.isFinite(liveEdge) && liveEdge < 3600) {
-                                console.log('[AD DEBUG] Post-hard-reload seek to live — ' + drift.toFixed(1) + 's behind, jumping to live edge to flush A/V drift');
-                                postReloadVideo.currentTime = liveEdge;
+                                console.log('[AD DEBUG] Post-hard-reload seek to live — ' + drift.toFixed(1) + 's behind, jumping ahead to flush A/V drift');
+                                // 3s short of the end, about what a healthy player holds. Seeking to the end itself left
+                                // nothing to play and froze the picture for 3.6s (2026-12-26, returning from a recording).
+                                postReloadVideo.currentTime = liveEdge - 3;
                             } else if (drift > 2) {
                                 console.log('[AD DEBUG] Post-reload live drift correction: ' + drift.toFixed(1) + 's behind');
                                 startDriftCorrection(postReloadVideo);

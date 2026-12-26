@@ -12,6 +12,7 @@ for (const [name, options] of Object.entries({
         assert.equal(result.reloads, 1);
         assert.ok(result.state.messages.find((m) => m.key === 'ReloadPlayer').force, 'forced: that player looks healthy');
         assert.deepEqual(result.problems, [], 'segment numbers keep rising');
+        assert.match(result.state.logs.find((l) => l.includes('Playing the live recording')), /ends (?:\d+\.\ds behind|level with) live/);
         assert.equal(result.state.tokens.length, 8, 'no further backup search while it plays');
         assert.deepEqual(result.signedInLookups, [], 'looked up signed out');
         const banner = result.state.messages.find((m) => m.key === 'UpdateAdBlockBanner' && /recording/.test(m.activeBackupPlayerType));

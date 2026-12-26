@@ -2,6 +2,12 @@
 
 StreamSwap follows [Semantic Versioning](https://semver.org/). Changes in vaft itself are in [upstream's changelog](https://github.com/ryanbr/TwitchAdSolutions/blob/master/CHANGELOG.md).
 
+## [1.0.3] - 2026-12-26
+
+### Fixed
+
+- The picture no longer freezes for a few seconds after a reload. The jump to live went to the very end of the downloaded video, which left nothing to play.
+
 ## [1.0.2] - 2026-12-26
 
 ### Changed

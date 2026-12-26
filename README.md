@@ -16,7 +16,7 @@ To check that it's running, press F12, open the **Console**, and look for a line
 
 ## What it adds to vaft
 
-- **Channel recordings.** If every backup stream has ads, it plays the recording Twitch makes of the live stream, about 20–30 seconds behind, then returns to live. This only works on channels that save their broadcasts for everyone.
+- **Channel recordings.** If every backup stream has ads, it plays the recording Twitch makes of the live stream, a little behind (usually under 30 seconds), then returns to live. This only works on channels that save their broadcasts for everyone.
 - **Preview and countdown.** If nothing ad-free exists, you see the channel's latest preview image and the time left instead of a black screen.
 - **Takes over from other copies.** Some Brave versions load their own older copy of vaft. StreamSwap takes over from it, so the two don't fight over the player.
 - **Hides the leftover ad notice.** Twitch's "stick around to support the stream" banner no longer stays on the video after a break.
