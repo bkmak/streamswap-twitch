@@ -1838,7 +1838,7 @@
     // check the next source"). The abort surfaces as an AbortError, which the call sites' existing
     // catch paths already handle as a failed source and move past.
     // Serialized into the worker blob — must not reference outer-scope variables.
-    async function fetchWithTimeout(realFetch, url, timeoutMs, label) {
+    async function fetchWithTimeout(realFetch, url, timeoutMs, label, readBody) {
         // Explicit, rather than letting fetch() resolve the string "undefined" against the origin:
         // both call sites below derive their URL from a regex match or a lookup that can come back empty.
         if (!url) { throw new Error(label + ': no URL to fetch'); }
@@ -1846,7 +1846,12 @@
         let timedOut = false;
         const timer = setTimeout(() => { timedOut = true; try { controller.abort(); } catch {} }, timeoutMs);
         try {
-            return await realFetch(url, { signal: controller.signal });
+            const response = await realFetch(url, { signal: controller.signal });
+            if (!readBody) { return response; }
+            // Read the body inside the timed section: fetch() resolves on headers, so a response that
+            // stalls mid-body would otherwise hang the caller with the timer already cleared.
+            const body = response.status === 200 ? await response.text() : '';
+            return { status: response.status, text: () => Promise.resolve(body) };
         } catch (err) {
             if (timedOut) {
                 console.log('[AD DEBUG] ' + label + ' timed out after ' + (timeoutMs / 1000) + 's — abandoning this source');
@@ -3012,8 +3017,10 @@
                                         streamInfo.LoggedTokenFailureStreak = true;
                                         console.log('[AD DEBUG] Token fetch failed ' + streamInfo.ConsecutiveTokenFetchFailures + ' times consecutively across player types — possible Twitch detection / integrity rotation / rate limiting');
                                     }
-                                    if (backupSignedOut) { noteSignedOutBackupFailure(streamInfo, realPlayerType, 'no token'); }
-                                    continue;
+                                    // Retry at once only when this refusal just switched the channel to signed-in tokens;
+                                    // otherwise the same request would be repeated straight past the lockout set above.
+                                    if (backupSignedOut && noteSignedOutBackupFailure(streamInfo, realPlayerType, 'no token')) { continue; }
+                                    break;
                                 }
                                 const urlInfo = new URL('https://usher.ttvnw.net/api/' + (V2API ? 'v2/' : '') + 'channel/hls/' + streamInfo.ChannelName + '.m3u8' + streamInfo.UsherParams);
                                 urlInfo.searchParams.set('sig', spat.signature);
@@ -3035,7 +3042,7 @@
                                 if (usherCandidate.hasPlatformSuffix) {
                                     urlInfo.searchParams.set('player_type', usherCandidate.playerType);
                                 }
-                                const encodingsM3u8Response = await fetchWithTimeout(realFetch, urlInfo.href, 8000, 'Usher backup fetch (' + realPlayerType + ')');
+                                const encodingsM3u8Response = await fetchWithTimeout(realFetch, urlInfo.href, 8000, 'Usher backup fetch (' + realPlayerType + ')', true);
                                 if (encodingsM3u8Response.status === 200) {
                                     encodingsM3u8 = streamInfo.BackupEncodingsM3U8Cache[playerType] = await encodingsM3u8Response.text();
                                     // Reset detection diagnostic counter on success — token fetched, m3u8 fetched.
@@ -3044,6 +3051,8 @@
                                     if (backupSignedOut) { streamInfo.SignedOutRefusedTypes.clear(); }
                                 } else {
                                     console.log('[AD DEBUG] Usher HTTP ' + encodingsM3u8Response.status + ' for ' + realPlayerType + (backupSignedOut ? ' (signed-out token)' : ''));
+                                    // Before noteSignedOutBackupFailure, which clears the lockouts when it switches to signed-in tokens.
+                                    streamInfo.FailedBackupPlayerTypes.set(realPlayerType, Date.now());
                                     if (backupSignedOut && encodingsM3u8Response.status >= 400 && encodingsM3u8Response.status < 500) {
                                         noteSignedOutBackupFailure(streamInfo, realPlayerType, 'usher HTTP ' + encodingsM3u8Response.status);
                                     }
@@ -3073,7 +3082,7 @@
                         try {
                             const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo, isEnhanced && !!streamInfo.ModifiedM3U8 && streamInfo.IsUsingModifiedM3U8);
                             backupVariantByType[playerType] = describeVariant(encodingsM3u8, streamM3u8Url);
-                            const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Backup variant fetch (' + playerType + ')');
+                            const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Backup variant fetch (' + playerType + ')', true);
                             if (streamM3u8Response.status == 200) {
                                 const m3u8Text = absolutizePlaylistUris(await streamM3u8Response.text(), streamM3u8Url);
                                 if (m3u8Text) {
@@ -3206,7 +3215,7 @@
                     .sort((a, b) => ((b[1].cleanEdge > 0) - (a[1].cleanEdge > 0)) || (a[1].lookedAt - b[1].lookedAt)).slice(0, 4);
                 const heldLooks = await Promise.all(heldCandidates.map(async (entry) => {
                     try {
-                        const heldResponse = await fetchWithTimeout(realFetch, entry[1].url, 3000, 'Held session recheck (' + entry[0] + ')');
+                        const heldResponse = await fetchWithTimeout(realFetch, entry[1].url, 3000, 'Held session recheck (' + entry[0] + ')', true);
                         if (heldResponse.status !== 200) { return { type: entry[0], session: entry[1], text: '' }; }
                         return { type: entry[0], session: entry[1], text: absolutizePlaylistUris(await heldResponse.text(), entry[1].url) };
                     } catch {

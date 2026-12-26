@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node tests/test.js && node tests/test-shipped.js",
+    "test": "node tests/test.js && node tests/test-shipped.js && node --test \"tests/streamswap/*.test.js\"",
     "lint": "acorn --ecma2022 --silent vaft/vaft.user.js"
   },
   "devDependencies": {

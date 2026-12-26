@@ -10534,7 +10534,7 @@ function signedOutBackupTokens() {
                 assert.ok(/refused for 3 backup types in a row on this channel \(site, embed, popout; last: usher HTTP 403\) — requesting its backups signed in from now on/.test(logs[0]), logs[0]);
             } finally { console.log = realLog; }
             const src = extractFunction(file, 'processM3U8');
-            assert.ok(src.includes("if (backupSignedOut) { noteSignedOutBackupFailure(streamInfo, realPlayerType, 'no token'); }\n                                    continue;"), 'a missing token counts');
+            assert.ok(src.includes("if (backupSignedOut && noteSignedOutBackupFailure(streamInfo, realPlayerType, 'no token')) { continue; }\n                                    break;"), 'a missing token counts');
             assert.ok(src.includes("if (backupSignedOut && encodingsM3u8Response.status >= 400 && encodingsM3u8Response.status < 500) {\n                                        noteSignedOutBackupFailure("), 'usher 4xx counts, 5xx does not');
             assert.ok(src.includes('streamInfo.LoggedTokenFailureStreak = false;\n                                    if (backupSignedOut) { streamInfo.SignedOutRefusedTypes.clear(); }'), 'a fetched playlist list resets the count');
             assert.ok(read(file).includes('${noteSignedOutBackupFailure.toString()}'), 'serialized into the worker blob');
