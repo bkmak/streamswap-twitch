@@ -39,7 +39,7 @@ test('a copy that loaded first is taken over, whatever upstream version it is', 
 
 test('a copy that loads later skips itself, and alone nothing is taken over', async () => {
     const later = await load(source, copyWithVersion(216));
-    assert.match(later.logs, /CONFLICT: vaft v216 skipped/);
+    assert.match(later.logs, /CONFLICT: StreamSwap \S+ skipped/);
     assert.equal(later.monitors.length, 1);
     const alone = await load(source);
     assert.doesNotMatch(alone.logs, /Another copy|CONFLICT/);

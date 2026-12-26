@@ -1,3 +1,23 @@
+# StreamSwap for Twitch
+
+A fork of `vaft` from ryanbr/TwitchAdSolutions. This section describes the fork; **everything below it is upstream's guide**, kept unedited so upstream merges stay clean. Where the two differ, this section wins.
+
+- **One script ships:** `vaft/vaft.user.js`. The uBlock, testing, video-swap-new, strip and Brave-fix scripts upstream's guide mentions are not in this repository. The script keeps upstream's path so that git merges upstream's changes into it.
+- **Versions:** StreamSwap has its own Semantic Version. Set it with `node tools/set-version.js X.Y.Z`, which changes `@version`, `streamSwapVersion` and `ourTwitchAdSolutionsVersion` together, and add the same version to `CHANGELOG.md`. Installed copies update when a higher `@version` reaches `master`, so bump it for every change to the script. Ignore the versions under "Versions" below.
+- **Upstream merges:** `node tools/merge-upstream.js`, also run weekly by `.github/workflows/upstream.yml`, which opens a pull request. Merge that with a merge commit, never a squash: the next merge needs upstream's commits as a merge base. Keep edits to upstream's code, tests and this file's lower part small.
+- **Commits** follow Conventional Commits.
+- **Tests:** `npm test`. New tests go in `tests/streamswap/`, which runs the shipped code against a fake Twitch (`harness.js`). `tests/test-shipped.js` is upstream's; checks that need a removed script count as skipped (`NOT_SHIPPED` in `tests/extract.js`).
+
+What the fork adds to the script:
+
+- **`processWithLiveRecording`** wraps `processM3U8` in the worker's fetch hook. When a break has nothing ad-free (`AllBackupsAdLadenAt`, `MainHeldForAdsAt` or all-stripped polls), it serves the channel's archive VOD (`findLiveRecording`, `readLiveRecording`, `parseLiveRecording`, `buildLiveRecordingPlaylist`, `playLiveRecording`, `leaveLiveRecording`). `ActiveLiveRecording` is set while it plays, and `processM3U8` then skips the backup search. `HighestServedSequence` and `ReturnSequenceOffset` keep segment numbers rising across the switch until a new master playlist resets them. The return to live is one forced reload. All of these are serialized into the worker.
+- **`updateAdWaitScreen`** (main thread) shows the preview image and countdown. It follows the playhead, not the script's state, so it cannot cover a playing video. The worker sends `adEndsInMs` from `estimateAdWaitMs`, which returns null rather than guess when Twitch has not declared the whole pod.
+- **`hideAdBreakNotice`** hides Twitch's leftover ad notice by text. Upstream removed an earlier text match (PR #141) because it could hide the controls, so this one never hides an element that holds the video, a slider or more than one button, or is over a quarter of the player's height, and it undoes itself when the text changes.
+- **`retireOtherCopy`** stops the player monitor of a copy that loaded first, matched by the function name `monitorPlayerBuffering`.
+- **`pinBackupPlayerType=false`** turns pinning off for every type. Upstream still pins the full-quality ones.
+
+---
+
 # TwitchAdSolutions
 
 Fork of pixeltris/TwitchAdSolutions (archived). Remote `origin` = pixeltris, remote `master` = ryanbr.

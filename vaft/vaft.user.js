@@ -1,11 +1,13 @@
 // ==UserScript==
-// @name         TwitchAdSolutions (vaft)
-// @namespace    https://github.com/ryanbr/TwitchAdSolutions
-// @version      68.5.144
-// @description  Multiple solutions for blocking Twitch ads (vaft)
-// @updateURL    https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
-// @downloadURL  https://github.com/ryanbr/TwitchAdSolutions/raw/master/vaft/vaft.user.js
-// @author       https://github.com/cleanlock/VideoAdBlockForTwitch#credits
+// @name         StreamSwap for Twitch
+// @namespace    https://github.com/bkmak/streamswap-twitch
+// @version      1.0.0
+// @description  Twitch ad blocker that swaps in a clean stream during ads. A fork of vaft (TwitchAdSolutions).
+// @author       bkmak, based on vaft by the TwitchAdSolutions contributors
+// @license      MIT
+// @homepageURL  https://github.com/bkmak/streamswap-twitch
+// @updateURL    https://github.com/bkmak/streamswap-twitch/raw/master/vaft/vaft.user.js
+// @downloadURL  https://github.com/bkmak/streamswap-twitch/raw/master/vaft/vaft.user.js
 // @match        *://*.twitch.tv/*
 // @run-at       document-start
 // @grant        none
@@ -47,13 +49,15 @@
         }
     }
     'use strict';
-    // Other copies (Brave's built-in one, the upstream script) skip themselves when they see an equal or higher number. Far
-    // above upstream's (230 is the version this is based on), so this copy stays in charge whatever they update to.
-    const ourTwitchAdSolutionsVersion = 1000230;
-    console.log('[AD DEBUG] TwitchAdSolutions vaft v230 loading');
+    const streamSwapVersion = '1.0.0';// Same as @version; tools/set-version.js changes both and the number below
+    const vaftVersion = '68.5.144';// The upstream release this is based on; tools/merge-upstream.js keeps it current
+    // Other copies (Brave's built-in one, the upstream script) skip themselves when they see an equal or higher number.
+    // 1000000 plus our version puts this far above upstream's (230 in 68.5.144), so it stays in charge whatever they update to.
+    const ourTwitchAdSolutionsVersion = 1010000;
+    console.log('[AD DEBUG] StreamSwap ' + streamSwapVersion + ' (vaft ' + vaftVersion + ') loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
-        console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
+        console.log('[AD DEBUG] CONFLICT: StreamSwap ' + streamSwapVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
         return;
     }
     if (typeof window.twitchAdSolutionsVersion !== 'undefined') { retireOtherCopy(window.twitchAdSolutionsVersion); }
