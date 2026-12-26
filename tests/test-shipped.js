@@ -1201,6 +1201,8 @@ const asyncChecks = (async () => {
             processM3U8: async () => { throw new ReferenceError('getDeclaredAdWindow is not defined'); },
             removeClientSideAdSlotMarkers: (t) => t,
             markSourceSwitch: (si, t) => t, StreamInfosByUrl: {},
+            // StreamSwap wraps processM3U8 in this; the shipped wrapper runs in tests/streamswap/live-recording.test.js.
+            get processWithLiveRecording() { return this.processM3U8; },
             M3U8Whitelist: new Set(['https://x/v/a.m3u8']),
             stripAdSegments: () => { throw new ReferenceError('getDeclaredAdWindow is not defined'); },
         }, over || {});
@@ -3209,8 +3211,10 @@ function streamInfoFieldCounts() {
         const doc = read('CLAUDE.md');
         const m = doc.match(/declares all fields up-front \((\d+) fields vaft, (\d+) fields video-swap-new/);
         assert.ok(m, 'CLAUDE.md no longer states the field counts in the expected form');
+        // CLAUDE.md states upstream's count; StreamSwap's own fields come on top.
+        const STREAMSWAP_FIELDS = ['LiveRecording', 'LiveRecordingRead', 'LiveRecordingFailedBreak', 'ActiveLiveRecording', 'HighestServedSequence', 'ReturnSequenceOffset'];
         const counted = (f) => (extractFunction(f, 'createStreamInfo')
-            .match(/^\s{12}[A-Za-z_][A-Za-z0-9_]*:/gm) || []).length;
+            .match(/^\s{12}[A-Za-z_][A-Za-z0-9_]*:/gm) || []).filter((l) => !STREAMSWAP_FIELDS.includes(l.trim().slice(0, -1))).length;
         assert.strictEqual(counted(VAFT[0]), Number(m[1]),
             'vaft createStreamInfo has ' + counted(VAFT[0]) + ' fields; CLAUDE.md says ' + m[1]);
         if (VSN.length === 0) { return; }
