@@ -2,6 +2,12 @@
 
 StreamSwap follows [Semantic Versioning](https://semver.org/). Changes in vaft itself are in [upstream's changelog](https://github.com/ryanbr/TwitchAdSolutions/blob/master/CHANGELOG.md).
 
+## [1.1.0] - 2026-12-30
+
+### Changed
+
+- A channel's recording starts sooner. Once it is ready and the first three backup streams have ads, the other five are no longer checked first. On channels without a usable recording, every backup is still checked.
+
 ## [1.0.3] - 2026-12-26
 
 ### Fixed

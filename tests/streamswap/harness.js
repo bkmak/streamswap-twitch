@@ -71,8 +71,9 @@ const json = (value) => new Response(JSON.stringify(value));
 const okToken = () => json({ data: { streamPlaybackAccessToken: { signature: 's', value: 'v' } } });
 
 // Plays one break from start to finish, polling every 2s, and reports what the player was handed.
-// recording: 'ok' | 'none' | 'subscribers' | 'stitched' (ad-laden playlists, clean files in its folder) | 'dies'
-async function playBreak({ midroll = false, adLen = 44, recording = 'none', cleanBackups = false, options = {}, polls = 60 } = {}) {
+// recording: 'ok' | 'none' | 'subscribers' | 'stitched' (ad-laden playlists, clean files in its folder) | 'dies' | 'broken' (found, but its
+// playlist never loads). cleanSession: the backup session, counted from 1, that has no ads.
+async function playBreak({ midroll = false, adLen = 44, recording = 'none', cleanBackups = false, cleanSession = 0, options = {}, polls = 60 } = {}) {
     const adAt = midroll ? 20 : 0;
     const born = {};
     let sessions = 0;
@@ -89,6 +90,7 @@ async function playBreak({ midroll = false, adLen = 44, recording = 'none', clea
         }
         if (url.startsWith('https://recording.invalid/')) {
             counts.recording++;
+            if (recording === 'broken') { return new Response('', { status: 404 }); }
             if (recording === 'dies' && now - T0 > 20000) { return new Response('', { status: 404 }); }
             const count = 360 + Math.floor((now - T0) / 10000);
             let text = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:11\n#ID3-EQUIV-TDTG:' + iso(now - 6000 - (now - T0) % 10000).slice(0, 19)
@@ -102,7 +104,7 @@ async function playBreak({ midroll = false, adLen = 44, recording = 'none', clea
             return new Response('#EXTM3U\n' + VARIANT + '\nhttps://cdn.invalid/' + key + '.m3u8');
         }
         const key = /(backup\d+)\.m3u8/.exec(url)[1];
-        return new Response(playlist({ name: key, now, born: midroll ? T0 : born[key], adAt, adLen: cleanBackups ? 0 : adLen }));
+        return new Response(playlist({ name: key, now, born: midroll ? T0 : born[key], adAt, adLen: cleanBackups || key === 'backup' + cleanSession ? 0 : adLen }));
     };
     const signedInLookups = [];
     env = worker({ fetch, options, gql: async (body, signedOut) => {
