@@ -73,7 +73,8 @@ const okToken = () => json({ data: { streamPlaybackAccessToken: { signature: 's'
 // Plays one break from start to finish, polling every 2s, and reports what the player was handed.
 // recording: 'ok' | 'none' | 'subscribers' | 'stitched' (ad-laden playlists, clean files in its folder) | 'dies' | 'broken' (found, but its
 // playlist never loads). cleanSession: the backup session, counted from 1, that has no ads.
-async function playBreak({ midroll = false, adLen = 44, recording = 'none', cleanBackups = false, cleanSession = 0, options = {}, polls = 60 } = {}) {
+// backupsAhead: how many ms sooner than main's the backups' ads end.
+async function playBreak({ midroll = false, adLen = 44, recording = 'none', cleanBackups = false, cleanSession = 0, backupsAhead = 0, options = {}, polls = 60 } = {}) {
     const adAt = midroll ? 20 : 0;
     const born = {};
     let sessions = 0;
@@ -104,7 +105,7 @@ async function playBreak({ midroll = false, adLen = 44, recording = 'none', clea
             return new Response('#EXTM3U\n' + VARIANT + '\nhttps://cdn.invalid/' + key + '.m3u8');
         }
         const key = /(backup\d+)\.m3u8/.exec(url)[1];
-        return new Response(playlist({ name: key, now, born: midroll ? T0 : born[key], adAt, adLen: cleanBackups || key === 'backup' + cleanSession ? 0 : adLen }));
+        return new Response(playlist({ name: key, now: now + backupsAhead, born: midroll || backupsAhead ? T0 : born[key], adAt, adLen: cleanBackups || key === 'backup' + cleanSession ? 0 : adLen }));
     };
     const signedInLookups = [];
     env = worker({ fetch, options, gql: async (body, signedOut) => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamSwap for Twitch
 // @namespace    https://github.com/bkmak/streamswap-twitch
-// @version      1.1.0
+// @version      1.1.1
 // @description  Twitch ad blocker that swaps in a clean stream during ads. A fork of vaft (TwitchAdSolutions).
 // @author       bkmak, based on vaft by the TwitchAdSolutions contributors
 // @license      MIT
@@ -49,11 +49,11 @@
         }
     }
     'use strict';
-    const streamSwapVersion = '1.1.0';// Same as @version; tools/set-version.js changes both and the number below
+    const streamSwapVersion = '1.1.1';// Same as @version; tools/set-version.js changes both and the number below
     const vaftVersion = '68.5.144';// The upstream release this is based on; tools/merge-upstream.js keeps it current
     // Other copies (Brave's built-in one, the upstream script) skip themselves when they see an equal or higher number.
     // 1000000 plus our version puts this far above upstream's (230 in 68.5.144), so it stays in charge whatever they update to.
-    const ourTwitchAdSolutionsVersion = 1010100;
+    const ourTwitchAdSolutionsVersion = 1010101;
     console.log('[AD DEBUG] StreamSwap ' + streamSwapVersion + ' (vaft ' + vaftVersion + ') loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -3660,6 +3660,26 @@
             // would overwrite the cleared state and feed stale playlist data to the player,
             // causing buffer reconciliation failures and a forced reload. Check IsShowingAd
             // here to discard stale results.
+            // No ad-free backup is playing, and this one's ad ends just before main's: wait for main.
+            // Switching gained 5s of 360p, then main took over with video from 14s earlier and the player froze until a reload
+            // (2026-12-30, lyndel_muse); three breaks there that waited came straight back at 1080p. From the first live segment
+            // on, because the player fetches it too. The recheck above has the same rule for the sessions it watches.
+            const backupListsLive = !!backupM3u8 && (!backupCommitHasAds || getLiveMarkerAdOver(backupM3u8, 1).over);
+            if (backupListsLive && !heldServedType && streamInfo.IsShowingAd && streamInfo.AllBackupsAdLadenAt > 0 && !isEnhanced && IsAdStrippingEnabled
+                && !streamInfo.BreakCommitNotes.has('adfree')) {
+                const mainDueMs = estimateAdWaitMs(streamInfo, getPlaylistEdgeMs(textStr));
+                if (mainDueMs !== null && mainDueMs <= 8000) {
+                    streamInfo.BreakCommitNotes.add('mainheld');
+                    console.log('[AD DEBUG] Staying with the main stream: the ' + backupPlayerType + ' backup\'s ad is over, but the main stream is due back in about ' + (mainDueMs / 1000).toFixed(0) + 's');
+                    streamInfo.MainHeldForAdsAt = Date.now();
+                    streamInfo.AllBackupsAdLadenAt = 0;
+                    streamInfo.ActiveBackupPlayerType = null;
+                    streamInfo.LastServedBackupM3u8 = null;
+                    backupM3u8 = null;
+                    backupPlayerType = null;
+                    backupCommitHasAds = false;
+                }
+            }
             // A backup is served only if it continues main's segment numbering. A session opened during an ad
             // gets its own pre-roll and is numbered from 0, so mid-stream it sits far behind main, and a player
             // handed it waits for numbers above the ones it already has: 2026-12-08, an embed session at 0-26
@@ -3746,6 +3766,7 @@
                 textStr = backupM3u8;
                 streamInfo.LastCommittedBackupPlayerType = backupPlayerType;
                 noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds, backupCommitFresh);
+                streamInfo.BreakCommitNotes[backupListsLive ? 'add' : 'delete']('adfree');// a backup with live video is on screen
                 if (streamInfo.ActiveBackupPlayerType != backupPlayerType) {
                     streamInfo.ActiveBackupPlayerType = backupPlayerType;
                     // Never pin 'autoplay'. PreferLowQualityBackup keeps autoplay as the LAST

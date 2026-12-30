@@ -2,6 +2,12 @@
 
 StreamSwap follows [Semantic Versioning](https://semver.org/). Changes in vaft itself are in [upstream's changelog](https://github.com/ryanbr/TwitchAdSolutions/blob/master/CHANGELOG.md).
 
+## [1.1.1] - 2026-12-30
+
+### Fixed
+
+- The picture no longer comes back at 360p and then freezes when a backup stream's ads end a few seconds before the main stream's. StreamSwap now waits those few seconds and goes straight to the main stream.
+
 ## [1.1.0] - 2026-12-30
 
 ### Changed
