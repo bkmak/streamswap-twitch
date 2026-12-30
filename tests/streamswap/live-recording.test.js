@@ -84,3 +84,15 @@ test('after a clean poll in the break the search is not cut short, since the rec
     info.LoggedBackupAdsByType.delete('site');
     assert.equal(await canCut(), false, 'only two of them had ads');
 });
+
+test('the return to live does not wait for three polls, which can be 10s apart on a recording', async () => {
+    // 2026-12-30, fedoraglow: 45s of ads, 74s on the recording.
+    for (const midroll of [false, true]) {
+        const result = await playBreak({ recording: 'ok', midroll, recordingPollMs: 10000 });
+        const adEnd = (midroll ? 20 : 0) + 44;
+        assert.deepEqual(result.served, midroll ? ['live', 'recording', 'live'] : ['recording', 'live']);
+        assert.ok(result.lastRecordingAt <= adEnd + 14, 'left ' + (result.lastRecordingAt - adEnd) + 's after the ads');
+        assert.equal(result.reloads, 1);
+        assert.deepEqual(result.problems, []);
+    }
+});

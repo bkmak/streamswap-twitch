@@ -2,6 +2,16 @@
 
 StreamSwap follows [Semantic Versioning](https://semver.org/). Changes in vaft itself are in [upstream's changelog](https://github.com/ryanbr/TwitchAdSolutions/blob/master/CHANGELOG.md).
 
+## [1.1.2] - 2026-12-30
+
+### Fixed
+
+- After a channel's recording, the stream returns to live sooner. The player can check for updates only every 10 seconds on a recording, and StreamSwap waited for three checks, which kept you on it for up to 30 seconds after the ads.
+
+### Added
+
+- A log line for longer buffering outside ad breaks. It says whether Twitch or the connection stopped answering, the broadcast was late, or downloads were slow.
+
 ## [1.1.1] - 2026-12-30
 
 ### Fixed

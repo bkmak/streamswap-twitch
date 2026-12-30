@@ -73,8 +73,9 @@ const okToken = () => json({ data: { streamPlaybackAccessToken: { signature: 's'
 // Plays one break from start to finish, polling every 2s, and reports what the player was handed.
 // recording: 'ok' | 'none' | 'subscribers' | 'stitched' (ad-laden playlists, clean files in its folder) | 'dies' | 'broken' (found, but its
 // playlist never loads). cleanSession: the backup session, counted from 1, that has no ads.
-// backupsAhead: how many ms sooner than main's the backups' ads end.
-async function playBreak({ midroll = false, adLen = 44, recording = 'none', cleanBackups = false, cleanSession = 0, backupsAhead = 0, options = {}, polls = 60 } = {}) {
+// backupsAhead: how many ms sooner than main's the backups' ads end. recordingPollMs: the player's poll interval on the
+// recording (up to 10s on live Twitch).
+async function playBreak({ midroll = false, adLen = 44, recording = 'none', cleanBackups = false, cleanSession = 0, backupsAhead = 0, recordingPollMs = 2000, options = {}, polls = 60 } = {}) {
     const adAt = midroll ? 20 : 0;
     const born = {};
     let sessions = 0;
@@ -120,7 +121,7 @@ async function playBreak({ midroll = false, adLen = 44, recording = 'none', clea
     } });
     const { scope, state, info } = env;
     const numbers = new Map(), served = [], problems = [];
-    let highest = -1, blackSeconds = 0, reloads = 0, seen = 0;
+    let highest = -1, blackSeconds = 0, reloads = 0, seen = 0, lastRecordingAt = 0;
     for (let i = 0; i < polls; i++) {
         const text = await (scope.processWithLiveRecording || scope.processM3U8)('main', playlist({ name: 'main', now: state.now, born: T0, adAt, adLen }), fetch);
         const first = Number(/#EXT-X-MEDIA-SEQUENCE:(\d+)/.exec(text)[1]);
@@ -134,6 +135,7 @@ async function playBreak({ midroll = false, adLen = 44, recording = 'none', clea
         const last = uris[uris.length - 1];
         const kind = last.includes('recording.invalid') ? 'recording' : last.includes('-AD-') ? 'black' : last.includes('/main-') ? 'live' : 'backup';
         if (kind === 'black') { blackSeconds += 2; }
+        if (kind === 'recording') { lastRecordingAt = (state.now - T0) / 1000; }
         if (served[served.length - 1] !== kind) { served.push(kind); }
         for (; seen < state.messages.length; seen++) {
             if (state.messages[seen].key !== 'ReloadPlayer') { continue; }
@@ -144,9 +146,9 @@ async function playBreak({ midroll = false, adLen = 44, recording = 'none', clea
             info.HighestServedSequence = info.ReturnSequenceOffset = 0;
             scope.HasTriggeredPlayerReload = true;
         }
-        state.now += 2000;
+        state.now += kind === 'recording' ? recordingPollMs : 2000;
     }
-    return { ...env, blackSeconds, served, problems, reloads, counts, signedInLookups };
+    return { ...env, lastRecordingAt, blackSeconds, served, problems, reloads, counts, signedInLookups };
 }
 
 module.exports = { SCRIPT, source, fn, worker, playlist, playBreak, json, okToken, T0, VARIANT };

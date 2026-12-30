@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamSwap for Twitch
 // @namespace    https://github.com/bkmak/streamswap-twitch
-// @version      1.1.1
+// @version      1.1.2
 // @description  Twitch ad blocker that swaps in a clean stream during ads. A fork of vaft (TwitchAdSolutions).
 // @author       bkmak, based on vaft by the TwitchAdSolutions contributors
 // @license      MIT
@@ -49,11 +49,11 @@
         }
     }
     'use strict';
-    const streamSwapVersion = '1.1.1';// Same as @version; tools/set-version.js changes both and the number below
+    const streamSwapVersion = '1.1.2';// Same as @version; tools/set-version.js changes both and the number below
     const vaftVersion = '68.5.144';// The upstream release this is based on; tools/merge-upstream.js keeps it current
     // Other copies (Brave's built-in one, the upstream script) skip themselves when they see an equal or higher number.
     // 1000000 plus our version puts this far above upstream's (230 in 68.5.144), so it stays in charge whatever they update to.
-    const ourTwitchAdSolutionsVersion = 1010101;
+    const ourTwitchAdSolutionsVersion = 1010102;
     console.log('[AD DEBUG] StreamSwap ' + streamSwapVersion + ' (vaft ' + vaftVersion + ') loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -735,6 +735,7 @@
                 this.addEventListener('message', (e) => {
                     if (e.data.key == 'UpdateAdBlockBanner') {
                         playerBufferState.lastWorkerPollAt = Date.now();
+                        noteBuffering('poll', e.data.newestSegmentMs);
                         updateAdblockBanner(e.data);
                         // Every backup type had ads this break, so the worker holds one (AllBackupsAdLadenAt). The stall reloads below read this: a reload opens a fresh session with its own ad.
                         playerBufferState.allBackupsAdLaden = !!(e.data.hasAds && e.data.allBackupsAdLaden);
@@ -3947,7 +3948,11 @@
             // probes and bumped to 3 in v6.6.7 ("Ad-End Re-Entry Stability") — Twitch can
             // serve a clean playlist mid-break before re-injecting markers, and 2 polls
             // (~4s) wasn't always enough to ride out the bounce.
-            if (streamInfo.CleanPlaylistCount >= 3 || !hasLiveSegments || slowPathReady) {
+            // On a recording (10s segments) the player can poll only every 10s, so three polls kept it there 30s past the ads
+            // (2026-12-30, fedoraglow). There one poll is enough once Twitch marks the stream live after the last ad, else two
+            // at least 4s apart, the time three take on the live stream. From Helli24/TwitchAdSolutions 68.24.1 (MIT).
+            const recordingEndReady = !!streamInfo.ActiveLiveRecording && (streamInfo.LiveMarkerCleanPolls > 0 || (streamInfo.CleanPlaylistCount >= 2 && elapsedSinceCandidate >= 4000));
+            if (streamInfo.CleanPlaylistCount >= 3 || !hasLiveSegments || slowPathReady || recordingEndReady) {
                 if (slowPathReady && streamInfo.CleanPlaylistCount < 3) {
                     console.log('[AD DEBUG] Slow-path ad-end escalation — ' + (streamInfo.AdEndBounceCount || 0) + ' marker bounces, ' + (elapsedSinceCandidate / 1000).toFixed(1) + 's since first clean poll');
                 }
@@ -4238,7 +4243,8 @@
             activeBackupPlayerType: streamInfo.ActiveBackupPlayerType,
             allBackupsAdLaden: streamInfo.AllBackupsAdLadenAt > 0 || streamInfo.MainHeldForAdsAt > 0,
             channelName: streamInfo.ChannelName,
-            adEndsInMs: streamInfo.AdWaitMs
+            adEndsInMs: streamInfo.AdWaitMs,
+            newestSegmentMs: getPlaylistEdgeMs(textStr)// for noteBuffering
         });
         streamInfo.AdWaitMs = null;
         return textStr;
@@ -4629,6 +4635,7 @@
                         }
                         notePauseEdge(video, 'pause');
                         if (isPlayerBufferingPause()) {
+                            noteBuffering('pause');
                             // Twitch's player paused its own element while buffering: not user intent, and in a
                             // hidden tab not a background pause either. It resumes by itself, so it must not start a
                             // resume chain (play() mid-buffering) or use up one of its strikes (68.5.121).
@@ -4644,6 +4651,7 @@
                     });
                     video.addEventListener('play', () => {
                         notePauseEdge(video, 'play');
+                        noteBuffering('play');
                         playerBufferState.userPauseIntent = false;
                         playerBufferState.loggedPauseIntent = false;
                     });
@@ -5837,6 +5845,33 @@
                 console.log('[AD DEBUG] Restored recycled <video> — source is no longer an ad (#249)');
             }
         }
+    }
+    // Log-only: what ran dry when the player buffered for 2s or more outside an ad break. The worker reports every playlist
+    // poll with the time of its newest segment, which separates a silent Twitch or connection from a late broadcast and from
+    // slow downloads (2026-12-30: a 12.9s wait four minutes after a break, and nothing in the log said why).
+    const bufferingNote = { at: 0, lastPollAt: 0, gapMs: 0, newestMs: 0, startMs: 0 };
+    function noteBuffering(kind, newestMs) {
+        const s = bufferingNote, now = Date.now();
+        if (kind === 'poll') {
+            if (s.at) { s.gapMs = Math.max(s.gapMs, now - s.lastPollAt); }
+            s.lastPollAt = now;
+            s.newestMs = newestMs || s.newestMs;
+            return;
+        }
+        if (kind === 'pause') {
+            s.at = playerBufferState.inAdBreak ? 0 : now;
+            s.gapMs = 0;
+            s.startMs = s.newestMs;
+            return;
+        }
+        const waitedMs = s.at ? now - s.at : 0;
+        s.at = 0;
+        if (waitedMs < 2000 || !s.lastPollAt || playerBufferState.inAdBreak || !playerBufferState.isLive) { return; }// replays send no polls
+        const gapMs = Math.max(s.gapMs, now - s.lastPollAt), listedMs = Math.max(0, s.newestMs - s.startMs);
+        const cause = gapMs > 5000 ? 'no playlist for ' + (gapMs / 1000).toFixed(1) + 's, so Twitch or the connection stopped answering'
+            : listedMs < waitedMs / 2 ? 'playlists kept coming with only ' + (listedMs / 1000).toFixed(0) + 's of new video, so the broadcast or Twitch was late'
+                : 'playlists listed ' + (listedMs / 1000).toFixed(0) + 's of new video, so its download or the player was slow';
+        console.log('[AD DEBUG] Buffered for ' + (waitedMs / 1000).toFixed(1) + 's outside an ad break — ' + cause);
     }
     // The screen shown while nothing ad-free can play. It follows the picture, not the script's state: it appears once the
     // playhead has stood still during an ad break and goes as soon as it moves, so it can never cover a playing video.
