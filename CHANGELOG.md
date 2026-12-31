@@ -2,6 +2,28 @@
 
 StreamSwap follows [Semantic Versioning](https://semver.org/). Changes in vaft itself are in [upstream's changelog](https://github.com/ryanbr/TwitchAdSolutions/blob/master/CHANGELOG.md).
 
+## [1.1.2] - 2026-12-30
+
+### Fixed
+
+- After a channel's recording, the stream returns to live sooner. The player can check for updates only every 10 seconds on a recording, and StreamSwap waited for three checks, which kept you on it for up to 30 seconds after the ads.
+
+### Added
+
+- A log line for longer buffering outside ad breaks. It says whether Twitch or the connection stopped answering, the broadcast was late, or downloads were slow.
+
+## [1.1.1] - 2026-12-30
+
+### Fixed
+
+- The picture no longer comes back at 360p and then freezes when a backup stream's ads end a few seconds before the main stream's. StreamSwap now waits those few seconds and goes straight to the main stream.
+
+## [1.1.0] - 2026-12-30
+
+### Changed
+
+- A channel's recording starts sooner. Once it is ready and the first three backup streams have ads, the other five are no longer checked first. On channels without a usable recording, every backup is still checked.
+
 ## [1.0.3] - 2026-12-26
 
 ### Fixed

@@ -3213,7 +3213,7 @@ function streamInfoFieldCounts() {
         assert.ok(m, 'CLAUDE.md no longer states the field counts in the expected form');
         // CLAUDE.md states upstream's count; StreamSwap's own fields come on top.
         const STREAMSWAP_FIELDS = ['LiveRecording', 'LiveRecordingRead', 'LiveRecordingFailedBreak', 'ActiveLiveRecording', 'HighestServedSequence', 'ReturnSequenceOffset',
-            'AdWaitMs'];
+            'AdWaitMs', 'SearchCutForRecording'];
         const counted = (f) => (extractFunction(f, 'createStreamInfo')
             .match(/^\s{12}[A-Za-z_][A-Za-z0-9_]*:/gm) || []).filter((l) => !STREAMSWAP_FIELDS.includes(l.trim().slice(0, -1))).length;
         assert.strictEqual(counted(VAFT[0]), Number(m[1]),

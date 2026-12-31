@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamSwap for Twitch
 // @namespace    https://github.com/bkmak/streamswap-twitch
-// @version      1.0.3
+// @version      1.1.2
 // @description  Twitch ad blocker that swaps in a clean stream during ads. A fork of vaft (TwitchAdSolutions).
 // @author       bkmak, based on vaft by the TwitchAdSolutions contributors
 // @license      MIT
@@ -49,11 +49,11 @@
         }
     }
     'use strict';
-    const streamSwapVersion = '1.0.3';// Same as @version; tools/set-version.js changes both and the number below
+    const streamSwapVersion = '1.1.2';// Same as @version; tools/set-version.js changes both and the number below
     const vaftVersion = '68.5.144';// The upstream release this is based on; tools/merge-upstream.js keeps it current
     // Other copies (Brave's built-in one, the upstream script) skip themselves when they see an equal or higher number.
     // 1000000 plus our version puts this far above upstream's (230 in 68.5.144), so it stays in charge whatever they update to.
-    const ourTwitchAdSolutionsVersion = 1010003;
+    const ourTwitchAdSolutionsVersion = 1010102;
     console.log('[AD DEBUG] StreamSwap ' + streamSwapVersion + ' (vaft ' + vaftVersion + ') loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
@@ -155,8 +155,9 @@
         scope.LiveRecordingReadMs = 4000;// the recording gains one ~10s segment at a time, so it is read at most this often
         scope.LiveRecordingStaleMs = 30000;// how long the last read serves when reading fails, and how long it may go without a new segment
         scope.LiveRecordingMaxBehindSec = 60;
-        scope.LiveRecordingStartSegments = 2;// ~10 seconds each
+        scope.LiveRecordingStartSegments = 2;// ~10 seconds each; fewer repeats less video but freezes until the next one is written
         scope.LiveRecordingWindowSegments = 3;
+        scope.LiveRecordingAfterTypes = 3;// the backup search stops for a usable recording once this many types had ads
         scope.AdWaitScreen = true;// While nothing ad-free can play, show the channel's preview image and a countdown instead of a black player. Opt out: twitchAdSolutions_adWaitScreen=false
         scope.SignedOutDeviceID = null;// The device ID sent with signed-out backup tokens: random, made on first use, kept for the worker's lifetime like a real signed-out viewer's
         scope.LiveMarkerBreakEnd = true;// Default on since v68.5.76 (opt out: twitchAdSolutions_liveMarkerBreakEnd=false): count a poll as clean once Twitch's live marker proves the stitched ads are over, instead of waiting ~30s for the held ad block to age out
@@ -317,6 +318,7 @@
             LiveRecordingRead: null,// the recording's playlist as last read ({ url, text, at })
             LiveRecordingFailedBreak: 0,// AdBreakStartedAt of the break in which the recording could not be used
             ActiveLiveRecording: null,// set while the player gets the recording
+            SearchCutForRecording: false,// the backup search stopped early because the recording was ready
             AdWaitMs: null,// ms until the main stream should be back, for the countdown; null once sent
             HighestServedSequence: 0,// highest segment number handed to the current player
             ReturnSequenceOffset: 0,// added to every playlist after a recording, until the player loads a new master
@@ -566,6 +568,8 @@
                     ${readLiveRecording.toString()}
                     ${parseLiveRecording.toString()}
                     ${buildLiveRecordingPlaylist.toString()}
+                    ${checkLiveRecording.toString()}
+                    ${canCutSearchForRecording.toString()}
                     ${playLiveRecording.toString()}
                     ${leaveLiveRecording.toString()}
                     ${processWithLiveRecording.toString()}
@@ -731,6 +735,7 @@
                 this.addEventListener('message', (e) => {
                     if (e.data.key == 'UpdateAdBlockBanner') {
                         playerBufferState.lastWorkerPollAt = Date.now();
+                        noteBuffering('poll', e.data.newestSegmentMs);
                         updateAdblockBanner(e.data);
                         // Every backup type had ads this break, so the worker holds one (AllBackupsAdLadenAt). The stall reloads below read this: a reload opens a fresh session with its own ad.
                         playerBufferState.allBackupsAdLaden = !!(e.data.hasAds && e.data.allBackupsAdLaden);
@@ -2586,13 +2591,10 @@
         active.lastEndMs = parsed.endMs;
         return lines.join('\n') + '\n';
     }
-    // The playlist for this poll while the recording plays, starting it if needed. null when it cannot be used, and then
-    // not again in this break.
-    async function playLiveRecording(streamInfo, resolution, rawText, realFetch) {
+    // The recording's playlist if the player can have it now, or null. A recording that fails is not tried again in this break.
+    async function checkLiveRecording(streamInfo, master, resolution, rawText, realFetch) {
         const active = streamInfo.ActiveLiveRecording;
         if (!active && streamInfo.LiveRecordingFailedBreak === streamInfo.AdBreakStartedAt) { return null; }
-        const master = active ? active.master : await Promise.race([findLiveRecording(streamInfo, realFetch), new Promise((resolve) => setTimeout(resolve, LiveRecordingMaxWaitMs, null))]);
-        if (!master) { return null; }
         const variantUrl = getStreamUrlForResolution(master, resolution, null);
         const read = variantUrl ? await readLiveRecording(streamInfo, variantUrl, realFetch) : { text: null, reason: 'it has no matching quality' };
         const parsed = read.text ? parseLiveRecording(read.text) : null;
@@ -2619,6 +2621,26 @@
             console.log('[AD DEBUG] Live recording ' + (active ? 'stopped' : 'not used') + ' — ' + reason + '; this break goes on without it');
             return null;
         }
+        return { parsed: parsed, behindSec: behindSec };
+    }
+    // Checking all eight backup types took 3.8s in a field log that had the recording after 0.5s (2026-12-26). The types
+    // mostly share one ad decision, so once three had ads and the recording can play, the search leaves out the rest.
+    async function canCutSearchForRecording(streamInfo, triedTypes, resolution, rawText, realFetch) {
+        const master = LiveRecordingBackup && streamInfo.LiveRecording?.master;
+        // After a clean poll this break the recording is not started (processWithLiveRecording), so the search must finish.
+        if (streamInfo.CleanPlaylistCount > 0 || streamInfo.PendingAdEndAt > 0) { return false; }
+        if (!master || SimulatedAdsDepth > 0 || videoCodecFamily(resolution?.Codecs) !== 'avc') { return false; }
+        if (triedTypes.filter((type) => streamInfo.LoggedBackupAdsByType?.has(type)).length < LiveRecordingAfterTypes) { return false; }
+        return !!await checkLiveRecording(streamInfo, master, resolution, rawText, realFetch);
+    }
+    // The playlist for this poll while the recording plays, starting it if needed. null when it cannot be used.
+    async function playLiveRecording(streamInfo, resolution, rawText, realFetch) {
+        const active = streamInfo.ActiveLiveRecording;
+        if (!active && streamInfo.LiveRecordingFailedBreak === streamInfo.AdBreakStartedAt) { return null; }
+        const master = active ? active.master : await Promise.race([findLiveRecording(streamInfo, realFetch), new Promise((resolve) => setTimeout(resolve, LiveRecordingMaxWaitMs, null))]);
+        const usable = master && await checkLiveRecording(streamInfo, master, resolution, rawText, realFetch);
+        if (!usable) { return null; }
+        const { parsed, behindSec } = usable;
         if (!active) {
             const playerHasSegments = streamInfo.HighestServedSequence > 0;
             streamInfo.ActiveLiveRecording = {
@@ -2628,7 +2650,7 @@
                 join: null,// index of the segment the player starts on
                 count: parsed.segments.length, grownAt: Date.now(), polls: 0, lastEndMs: NaN
             };
-            console.log('[AD DEBUG] Playing the live recording — every backup has ads; its newest segment ends ' + (Number.isNaN(behindSec) ? 'an unknown distance behind' : behindSec > 0 ? behindSec.toFixed(1) + 's behind' : 'level with') + ' live, ' + (streamInfo.AdBreakStartedAt ? ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '') + ' (LiveRecordingBackup)');
+            console.log('[AD DEBUG] Playing the live recording — ' + (streamInfo.SearchCutForRecording ? 'the backups checked have' : 'every backup has') + ' ads; its newest segment ends ' + (Number.isNaN(behindSec) ? 'an unknown distance behind' : behindSec > 0 ? behindSec.toFixed(1) + 's behind' : 'level with') + ' live, ' + (streamInfo.AdBreakStartedAt ? ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break' : '') + ' (LiveRecordingBackup)');
             // A player holding blanked ads or old video starts on the recording when restarted; a new one starts by itself.
             if (playerHasSegments) { postMessage({ key: 'PauseResumePlayer' }); }
         }
@@ -2680,6 +2702,11 @@
                 streamInfo.HighestServedSequence = Math.max(streamInfo.HighestServedSequence, lastSegmentNumber(recording));
                 return recording;
             }
+        }
+        // The recording does not serve this poll: the next search checks every type instead of holding on to the shortened one.
+        if (streamInfo.SearchCutForRecording) {
+            streamInfo.SearchCutForRecording = false;
+            streamInfo.AllBackupsAdLadenAt = 0;
         }
         if (streamInfo.ActiveLiveRecording) {
             const stopped = streamInfo.IsShowingAd;
@@ -3315,6 +3342,14 @@
             if (holdingMain) { playerTypesToTry.length = 0; }
             let freezeSwitch = null;// a clean type found during a freeze, reported once the commit is final
             for (let playerTypeIndex = 0; !backupM3u8 && playerTypeIndex < playerTypesToTry.length; playerTypeIndex++) {
+                if (!holdingLastResort && await canCutSearchForRecording(streamInfo, playerTypesToTry.slice(0, playerTypeIndex), currentResolution, textStr, realFetch)) {
+                    streamInfo.SearchCutForRecording = true;
+                    streamInfo.AllBackupsAdLadenAt = Date.now();// as after a full search: no reload, and the recording may start
+                    streamInfo.LoggedEarlyReloadSkipThisBreak = true;// its line says every type had ads
+                    fallbackM3u8 = null;
+                    console.log('[AD DEBUG] Backup search stopped after ' + (Date.now() - backupSearchStart) + 'ms — the live recording is ready; not checked: ' + playerTypesToTry.slice(playerTypeIndex).join(', '));
+                    break;
+                }
                 const playerType = playerTypesToTry[playerTypeIndex];
                 const realPlayerType = playerType.replace('-CACHED', '');
                 const failedAt = streamInfo.FailedBackupPlayerTypes.get(realPlayerType);
@@ -3626,6 +3661,26 @@
             // would overwrite the cleared state and feed stale playlist data to the player,
             // causing buffer reconciliation failures and a forced reload. Check IsShowingAd
             // here to discard stale results.
+            // No ad-free backup is playing, and this one's ad ends just before main's: wait for main.
+            // Switching gained 5s of 360p, then main took over with video from 14s earlier and the player froze until a reload
+            // (2026-12-30, lyndel_muse); three breaks there that waited came straight back at 1080p. From the first live segment
+            // on, because the player fetches it too. The recheck above has the same rule for the sessions it watches.
+            const backupListsLive = !!backupM3u8 && (!backupCommitHasAds || getLiveMarkerAdOver(backupM3u8, 1).over);
+            if (backupListsLive && !heldServedType && streamInfo.IsShowingAd && streamInfo.AllBackupsAdLadenAt > 0 && !isEnhanced && IsAdStrippingEnabled
+                && !streamInfo.BreakCommitNotes.has('adfree')) {
+                const mainDueMs = estimateAdWaitMs(streamInfo, getPlaylistEdgeMs(textStr));
+                if (mainDueMs !== null && mainDueMs <= 8000) {
+                    streamInfo.BreakCommitNotes.add('mainheld');
+                    console.log('[AD DEBUG] Staying with the main stream: the ' + backupPlayerType + ' backup\'s ad is over, but the main stream is due back in about ' + (mainDueMs / 1000).toFixed(0) + 's');
+                    streamInfo.MainHeldForAdsAt = Date.now();
+                    streamInfo.AllBackupsAdLadenAt = 0;
+                    streamInfo.ActiveBackupPlayerType = null;
+                    streamInfo.LastServedBackupM3u8 = null;
+                    backupM3u8 = null;
+                    backupPlayerType = null;
+                    backupCommitHasAds = false;
+                }
+            }
             // A backup is served only if it continues main's segment numbering. A session opened during an ad
             // gets its own pre-roll and is numbered from 0, so mid-stream it sits far behind main, and a player
             // handed it waits for numbers above the ones it already has: 2026-12-08, an embed session at 0-26
@@ -3712,6 +3767,7 @@
                 textStr = backupM3u8;
                 streamInfo.LastCommittedBackupPlayerType = backupPlayerType;
                 noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds, backupCommitFresh);
+                streamInfo.BreakCommitNotes[backupListsLive ? 'add' : 'delete']('adfree');// a backup with live video is on screen
                 if (streamInfo.ActiveBackupPlayerType != backupPlayerType) {
                     streamInfo.ActiveBackupPlayerType = backupPlayerType;
                     // Never pin 'autoplay'. PreferLowQualityBackup keeps autoplay as the LAST
@@ -3781,7 +3837,7 @@
                 }
             } else if (backupM3u8 && !streamInfo.IsShowingAd) {
                 console.log('[AD DEBUG] Discarded stale backup commit (' + backupPlayerType + ', ' + (Date.now() - backupSearchStart) + 'ms) — break ended during search');
-            } else {
+            } else if (!streamInfo.SearchCutForRecording) {
                 if (!(streamInfo.MainHeldForAdsAt > 0)) { console.log('[AD DEBUG] No ad-free backup stream found — ads may leak. Tried: ' + playerTypesToTry.join(', ')); }
             }
             // TODO: Improve hevc stripping. It should always strip when there is a codec mismatch (both ways)
@@ -3892,7 +3948,11 @@
             // probes and bumped to 3 in v6.6.7 ("Ad-End Re-Entry Stability") — Twitch can
             // serve a clean playlist mid-break before re-injecting markers, and 2 polls
             // (~4s) wasn't always enough to ride out the bounce.
-            if (streamInfo.CleanPlaylistCount >= 3 || !hasLiveSegments || slowPathReady) {
+            // On a recording (10s segments) the player can poll only every 10s, so three polls kept it there 30s past the ads
+            // (2026-12-30, fedoraglow). There one poll is enough once Twitch marks the stream live after the last ad, else two
+            // at least 4s apart, the time three take on the live stream. From Helli24/TwitchAdSolutions 68.24.1 (MIT).
+            const recordingEndReady = !!streamInfo.ActiveLiveRecording && (streamInfo.LiveMarkerCleanPolls > 0 || (streamInfo.CleanPlaylistCount >= 2 && elapsedSinceCandidate >= 4000));
+            if (streamInfo.CleanPlaylistCount >= 3 || !hasLiveSegments || slowPathReady || recordingEndReady) {
                 if (slowPathReady && streamInfo.CleanPlaylistCount < 3) {
                     console.log('[AD DEBUG] Slow-path ad-end escalation — ' + (streamInfo.AdEndBounceCount || 0) + ' marker bounces, ' + (elapsedSinceCandidate / 1000).toFixed(1) + 's since first clean poll');
                 }
@@ -3970,7 +4030,7 @@
                 }
                 // Which backup carried the break and what finding it cost, so the summary does not have to be pieced
                 // together from the search lines above it. Read before the teardown clears LoggedBackupAdsByType.
-                const breakSummary = '; ' + (streamInfo.MainHeldForAdsAt > 0// main held at the end: its ad was blanked, whatever was served before
+                const breakSummary = '; ' + (streamInfo.ActiveLiveRecording ? 'served from the live recording' : streamInfo.MainHeldForAdsAt > 0// main held at the end: its ad was blanked, whatever was served before
                     ? 'ended on main with its ad blanked (no backup in step with it' + (streamInfo.LastCommittedBackupPlayerType ? '; ' + streamInfo.LastCommittedBackupPlayerType + ' served before that' : '') + ')'
                     : streamInfo.LastCommittedBackupPlayerType ? 'served from ' + streamInfo.LastCommittedBackupPlayerType + (streamInfo.BreakCommitNotes.has('mainheld') ? ' (main held for part of it)' : '') : 'no backup committed')
                     + ', ' + (streamInfo.LoggedBackupAdsByType ? streamInfo.LoggedBackupAdsByType.size : 0) + ' backup type(s) had ads, '
@@ -4183,7 +4243,8 @@
             activeBackupPlayerType: streamInfo.ActiveBackupPlayerType,
             allBackupsAdLaden: streamInfo.AllBackupsAdLadenAt > 0 || streamInfo.MainHeldForAdsAt > 0,
             channelName: streamInfo.ChannelName,
-            adEndsInMs: streamInfo.AdWaitMs
+            adEndsInMs: streamInfo.AdWaitMs,
+            newestSegmentMs: getPlaylistEdgeMs(textStr)// for noteBuffering
         });
         streamInfo.AdWaitMs = null;
         return textStr;
@@ -4574,6 +4635,7 @@
                         }
                         notePauseEdge(video, 'pause');
                         if (isPlayerBufferingPause()) {
+                            noteBuffering('pause');
                             // Twitch's player paused its own element while buffering: not user intent, and in a
                             // hidden tab not a background pause either. It resumes by itself, so it must not start a
                             // resume chain (play() mid-buffering) or use up one of its strikes (68.5.121).
@@ -4589,6 +4651,7 @@
                     });
                     video.addEventListener('play', () => {
                         notePauseEdge(video, 'play');
+                        noteBuffering('play');
                         playerBufferState.userPauseIntent = false;
                         playerBufferState.loggedPauseIntent = false;
                     });
@@ -5782,6 +5845,33 @@
                 console.log('[AD DEBUG] Restored recycled <video> — source is no longer an ad (#249)');
             }
         }
+    }
+    // Log-only: what ran dry when the player buffered for 2s or more outside an ad break. The worker reports every playlist
+    // poll with the time of its newest segment, which separates a silent Twitch or connection from a late broadcast and from
+    // slow downloads (2026-12-30: a 12.9s wait four minutes after a break, and nothing in the log said why).
+    const bufferingNote = { at: 0, lastPollAt: 0, gapMs: 0, newestMs: 0, startMs: 0 };
+    function noteBuffering(kind, newestMs) {
+        const s = bufferingNote, now = Date.now();
+        if (kind === 'poll') {
+            if (s.at) { s.gapMs = Math.max(s.gapMs, now - s.lastPollAt); }
+            s.lastPollAt = now;
+            s.newestMs = newestMs || s.newestMs;
+            return;
+        }
+        if (kind === 'pause') {
+            s.at = playerBufferState.inAdBreak ? 0 : now;
+            s.gapMs = 0;
+            s.startMs = s.newestMs;
+            return;
+        }
+        const waitedMs = s.at ? now - s.at : 0;
+        s.at = 0;
+        if (waitedMs < 2000 || !s.lastPollAt || playerBufferState.inAdBreak || !playerBufferState.isLive) { return; }// replays send no polls
+        const gapMs = Math.max(s.gapMs, now - s.lastPollAt), listedMs = Math.max(0, s.newestMs - s.startMs);
+        const cause = gapMs > 5000 ? 'no playlist for ' + (gapMs / 1000).toFixed(1) + 's, so Twitch or the connection stopped answering'
+            : listedMs < waitedMs / 2 ? 'playlists kept coming with only ' + (listedMs / 1000).toFixed(0) + 's of new video, so the broadcast or Twitch was late'
+                : 'playlists listed ' + (listedMs / 1000).toFixed(0) + 's of new video, so its download or the player was slow';
+        console.log('[AD DEBUG] Buffered for ' + (waitedMs / 1000).toFixed(1) + 's outside an ad break — ' + cause);
     }
     // The screen shown while nothing ad-free can play. It follows the picture, not the script's state: it appears once the
     // playhead has stood still during an ad break and goes as soon as it moves, so it can never cover a playing video.
